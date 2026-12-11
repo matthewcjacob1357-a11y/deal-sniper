@@ -387,7 +387,25 @@ def engine():
 
 @app.route("/healthz")
 def healthz():
-    return "ok"
+    """Liveness + a few numbers for the 512 MB free instance (no secrets)."""
+    rss = peak = None
+    try:
+        for line in open("/proc/self/status"):
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1]) // 1024
+            elif line.startswith("VmHWM:"):
+                peak = int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    try:
+        with db.conn() as c:
+            n = c.execute("SELECT COUNT(*) AS n FROM listings").fetchone()["n"]
+        dbok = True
+    except Exception:
+        n, dbok = None, False
+    return jsonify({"ok": dbok, "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
+                    "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
+                    "listings": n, "scanning": sorted(_running)}), (200 if dbok else 503)
 
 
 def _inline_poller():
