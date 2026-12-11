@@ -351,3 +351,12 @@ def test_one_live_search_at_a_time():
     finally:
         search.LIVE_LOCK.release()
     assert not search.live_busy()
+
+
+def test_merge_keeps_only_named_brand_from_index():
+    live = [{"url": "u1", "title": "Stone Island Nylon Tela", "phash": "1", "sim": 0.43, "parts": {"category": 0.08}}]
+    indexed = [{"url": "i1", "title": "Yohji Yamamoto leather jacket", "phash": "2", "sim": 0.66, "parts": {"category": 0.03}},
+               {"url": "i2", "title": "ストーンアイランド ジャケット", "phash": "3", "sim": 0.6, "parts": {"category": 0.08}}]
+    m = search.merge_results(indexed, live, need_category=True, brand="Stone Island")
+    assert [r["url"] for r in m] == ["i2", "u1"]
+    assert "stone island" in search.brand_terms("Stone Island") and search.brand_terms(None) == []

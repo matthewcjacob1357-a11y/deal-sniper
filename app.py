@@ -347,7 +347,8 @@ def run_visual_search(form, up, live):
         cands, info = search.live_candidates(qf, plan)
         out["live"] = search.rank_live(qf, cands, plan, show_fakes=show_fakes)
         out["info"] = info
-        out["results"] = search.merge_results(indexed, out["live"], need_category=bool(plan.get("category")))
+        out["results"] = search.merge_results(indexed, out["live"], need_category=bool(plan.get("category")),
+                                              brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
         app.logger.info("live search %s: %s", plan.get("q_en") or plan.get("detected"), info)
     else:
         out["results"] = indexed
@@ -379,7 +380,8 @@ def api_search():
     res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
     if live and plan["queries"]:
         cands, info = search.live_candidates(qf, plan)
-        res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")))
+        res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
+                                   brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
     keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},

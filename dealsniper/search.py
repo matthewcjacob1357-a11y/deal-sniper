@@ -328,11 +328,22 @@ def rank_live(qf, cands, plan, k=24, show_fakes=False):
     return res[:k]
 
 
-def merge_results(indexed, live, k=30, strong=0.55, need_category=False):
+def brand_terms(brand):
+    """Lower-case title words that identify a brand (name, aliases, Japanese name)."""
+    if not brand:
+        return []
+    al, _, _, jp, _ = taxonomy.BRANDS.get(brand, ([], "", "", "", ""))
+    return [t for t in {taxonomy.norm(brand), *(taxonomy.norm(a) for a in al), jp.lower()} if t and len(t) > 1]
+
+
+def merge_results(indexed, live, k=30, strong=0.55, need_category=False, brand=None):
     """Live matches first-class; indexed matches kept when strong (and, when the query's garment
-    is known, only if they are the same kind of garment). De-duped by listing id/url."""
+    is known, only if they are the same kind of garment; when the user named a brand, only that
+    brand). De-duped by listing id/url."""
     seen, out = set(), []
-    keep = [r for r in indexed if r["sim"] >= strong and (not need_category or "category" in r.get("parts", {}))]
+    terms = brand_terms(brand)
+    keep = [r for r in indexed if r["sim"] >= strong and (not need_category or "category" in r.get("parts", {}))
+            and (not terms or any(t in taxonomy.norm(r.get("title") or "") for t in terms))]
     for r in sorted(live + keep, key=lambda r: -r["sim"]):
         keys = {r.get("url") or r.get("id"), ("t", (r.get("title") or "").strip().lower(), r.get("phash"))}
         if keys & seen:   # same listing, or the same photo + title relisted by one seller
