@@ -45,10 +45,16 @@ def parse_grailed(html):
     return out
 
 
-def grailed(params, query):
+def grailed_url(path):
+    """'rick-owens/footwear' -> designer page; 'categories/outerwear' -> category page."""
+    path = path.strip("/")
+    return "https://www.grailed.com/" + (path if path.startswith("categories/") else "designers/" + path)
+
+
+def grailed(params, query, timeout=25):
     out = []
     for path in params.get("paths", []):
-        out += parse_grailed(get("https://www.grailed.com/designers/" + path.strip("/")).decode("utf-8", "ignore"))
+        out += parse_grailed(get(grailed_url(path), timeout=timeout).decode("utf-8", "ignore"))
     return out
 
 
@@ -66,7 +72,9 @@ def parse_poshmark(html):
     s = s[s.index("{"):]
     d, _ = json.JSONDecoder().raw_decode(s)
     out = []
-    for x in ((d.get("$_brand") or {}).get("gridData") or {}).get("data") or []:
+    grid = ((d.get("$_brand") or {}).get("gridData") or {}).get("data") or \
+        ((d.get("$_category") or {}).get("gridData") or {}).get("data") or []
+    for x in grid:
         if (x.get("inventory") or {}).get("status") not in (None, "available"):
             continue
         pa = x.get("price_amount") or {}
@@ -85,12 +93,19 @@ def parse_poshmark(html):
     return out
 
 
-def poshmark(params, query):
+def poshmark_url(params, query=""):
+    """Brand page (params['brand']) or, for any-brand searches, a category page
+    (params['category'], e.g. 'Men-Jackets_&_Coats'); both accept ?query= and are robots-allowed."""
     q = {"query": params.get("query") or query, "sort_by": "added_desc"}
-    url = ("https://poshmark.com/brand/" + urllib.parse.quote(params["brand"], safe="_.()'&-")
-           + "?" + urllib.parse.urlencode(q))
+    if not q["query"]:
+        q.pop("query")
+    kind, slug = ("brand", params["brand"]) if params.get("brand") else ("category", params["category"])
+    return f"https://poshmark.com/{kind}/" + urllib.parse.quote(slug, safe="_.()'&-") + "?" + urllib.parse.urlencode(q)
+
+
+def poshmark(params, query, timeout=60):
     # Uncompressed pages (2 MB) stream at ~25 KB/s and get cut off; gzip (in fetch.get) takes ~1 s.
-    return parse_poshmark(get(url, timeout=60, ttl=600).decode("utf-8", "ignore"))
+    return parse_poshmark(get(poshmark_url(params, query), timeout=timeout, ttl=600).decode("utf-8", "ignore"))
 
 
 # ---------------------------------------------------------------- Craigslist
@@ -218,10 +233,10 @@ def parse_yahoojp(html, rate):
     return out
 
 
-def yahoojp(params, query):
+def yahoojp(params, query, timeout=25):
     q = params.get("query") or query
     url = "https://auctions.yahoo.co.jp/search/search?" + urllib.parse.urlencode({"p": q, "s1": "new", "o1": "d"})
-    return parse_yahoojp(get(url).decode("utf-8", "ignore"), jpy_usd())
+    return parse_yahoojp(get(url, timeout=timeout).decode("utf-8", "ignore"), jpy_usd())
 
 
 # ---------------------------------------------------------------- eBay (official Browse API)
@@ -288,8 +303,8 @@ SOURCES = {"grailed": grailed, "poshmark": poshmark, "yahoojp": yahoojp, "ebay":
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
     "yahoojp": ("live", "Yahoo! Auctions Japan search (robots-allowed), buy-now items only; JPY->USD; scored with landed cost, kept out of the US comp pool."),
-    "grailed": ("live", "Designer/category pages (robots-allowed). /search and /sold are disallowed."),
-    "poshmark": ("live", "Brand pages with ?query= (robots-allowed), gzip required (uncompressed pages time out). /search is disallowed."),
+    "grailed": ("live", "Designer, designer/category and /categories pages (robots-allowed). /search and /sold are disallowed."),
+    "poshmark": ("live", "Brand and category pages with ?query= (robots-allowed), gzip required (uncompressed pages time out). /search is disallowed."),
     "craigslist": ("live", "Search pages' static result list, any metro, any category (e.g. pta = auto parts)."),
     "reverb": ("live", "Public listings API, no key needed. Best for audio/music electronics."),
     "ebay": ("pending", "Official Browse API; turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),

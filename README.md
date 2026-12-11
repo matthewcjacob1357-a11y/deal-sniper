@@ -5,8 +5,11 @@ Deal Sniper watches public resale listings (Grailed, Poshmark, Yahoo! Auctions J
 Everything runs on free tiers: Render free web service, Neon free Postgres (SQLite locally), and the open-source CLIP ViT-B/32 int8 ONNX model.
 
 ## Visual search
-* **Search by photo** (`/search`, `/api/search`): upload an image or paste an image URL. Matches are ranked by
-  `0.70 × CLIP cosine (rescaled) + 0.15 × colour-histogram overlap + 0.15 × perceptual-hash closeness` across every listing indexed in the last 30 days. You can also run an optional live search on Yahoo JP and Poshmark.
+* **Search by photo, for any clothing item** (`/search`, `/api/search?live=1`): upload a photo, paste an image link, or paste an official product page link (title, brand, price and main photo are extracted). Optional brand/keyword hint.
+  * **Zero-shot detection:** the photo's CLIP image embedding is compared with 171 precomputed CLIP *text* embeddings (`dealsniper/assets/clip_tags.npz`, 160 KB; garments, colours, materials/styles and 75 brands + "no visible brand"), built once offline by `tools/build_tag_embeddings.py`. Render never loads the text model, so detection costs one matrix multiply.
+  * **Routing** (`dealsniper/taxonomy.py`): the hint or product page wins over the photo; a brand from the photo is only used for routing when CLIP is ≥ 60 % sure (otherwise one extra Yahoo JP query tries the best guess). Brand known → Grailed `designers/<slug>/<category>` + Poshmark brand page; unknown → Grailed `/categories/<dept>` + Poshmark category page; Yahoo! Auctions Japan always gets a Japanese query (brand katakana + garment, e.g. `プラダ ローファー`).
+  * **Live rerank:** sources are fetched in parallel; as each returns, its best ≤ 8–12 noise-filtered listings start downloading thumbnails (2 polite lanes per image CDN). ≤ 24 photos, 20 s hard budget. Ranked by `0.70 × CLIP + 0.15 × colour + 0.15 × hash` plus a category-agreement bonus (+0.08 same garment, +0.03 same department); strong indexed matches of the same garment are merged in. 12 live searches per hour per visitor.
+  * **Watch this item** pre-fills a new watch (brand, sources, Yahoo JP query, retail) and attaches the search photo as its reference image.
   Without the model the ranking falls back to colour + hashes.
 * **Reference photos per watch**: add them by upload, image URL, or an official product page (JSON-LD, Shopify, or OpenGraph import, which also pulls the retail price). Every scanned listing is checked against them (signal S5).
 
@@ -25,7 +28,7 @@ The score starts at 90, and every badge adds or subtracts points. The verdict is
 ```bash
 python -m venv dsvenv && dsvenv/bin/pip install -r requirements.txt
 ./build.sh                       # optional: downloads the 89 MB CLIP model into models/
-dsvenv/bin/python -m pytest -q   # 66 tests
+dsvenv/bin/python -m pytest -q
 dsvenv/bin/python poller.py --once --force --no-alerts
 dsvenv/bin/flask --app app run
 ```

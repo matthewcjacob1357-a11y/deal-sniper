@@ -1,16 +1,27 @@
 {% extends "base.html" %}{% block body %}
-<form method="post" enctype="multipart/form-data" class="card"><b style="font-size:18px">Visual search</b>
-<p class="mut">Upload a photo or paste an image link. Matches are ranked by CLIP ViT-B/32 embeddings (shape/style), colour histograms (colourway) and perceptual hashes (exact photo reuse) across every listing Deal Sniper has indexed in the last 30 days.{% if not clip %} <b class="warn">CLIP model not loaded: using colour + hash only.</b>{% endif %}</p>
+<form method="post" enctype="multipart/form-data" class="card" id="vs"><b style="font-size:18px">Visual search: any clothing item</b>
+<p class="mut">Upload a photo, or paste an image link or an official product page link. <b>Live marketplace search</b> works for any brand: Deal Sniper works out what the item is from the photo (zero-shot CLIP tags: garment, colour, material, likely brand), searches Grailed, Poshmark and Yahoo! Auctions Japan, then reranks the listing photos by visual similarity (CLIP + colour + perceptual hash). Strong matches from the {{ 'already-indexed' }} watch listings are mixed in.{% if not clip %} <b class="warn">CLIP model not loaded: colour + hash only, no auto-detection.</b>{% endif %}</p>
 <div class="grid"><div><label>Photo</label><input type="file" name="photo" accept="image/*"></div>
-<div><label>…or image URL</label><input name="image_url" value="{{ form.image_url or '' }}" placeholder="https://…"></div>
-<div><label>Also search live (optional keywords; Yahoo JP)</label><input name="live_keywords" value="{{ form.live_keywords or '' }}" placeholder="e.g. リックオウエンス ジオバスケット"></div>
-<div><label>…and this Poshmark brand (optional)</label><input name="live_brand" value="{{ form.live_brand or '' }}" placeholder="Rick_Owens"></div></div>
-<label style="margin-top:8px"><input type="checkbox" name="show_fakes" style="width:auto" {{ 'checked' if form.show_fakes }}> include quarantined listings (useful to find fake rings that reuse a photo)</label>
-<p><button class="btn">Search</button></p></form>
+<div><label>…or image / product page link</label><input name="image_url" value="{{ form.image_url or '' }}" placeholder="https://… (photo or brand product page)"></div>
+<div><label>Brand / keyword hint (optional, sharpens live search)</label><input name="hint" value="{{ form.hint or '' }}" placeholder="e.g. Stone Island jacket, Prada loafers, Bottega coat"></div>
+<div><label>Mode</label><select name="mode"><option value="live" {{ 'selected' if form.mode != 'indexed' }}>Live marketplace + indexed (~10–20 s)</option><option value="indexed" {{ 'selected' if form.mode == 'indexed' }}>Indexed only (instant)</option></select></div></div>
+<label style="margin-top:8px"><input type="checkbox" name="show_fakes" style="width:auto" {{ 'checked' if form.show_fakes }}> include quarantined / replica-worded listings (useful to find fake rings that reuse a photo)</label>
+<p><button class="btn" id="go">Search</button> <span class="mut" id="wait" style="display:none">Searching marketplaces and comparing photos… this takes 10–20 seconds on the free server.</span></p></form>
+<script>document.getElementById('vs').addEventListener('submit',function(){document.getElementById('go').disabled=true;document.getElementById('wait').style.display='inline'})</script>
 {% if err %}<div class="flash">{{ err }}</div>{% endif %}
-{% if results is not none %}<div class="card"><div style="display:flex;gap:12px;align-items:center"><img src="{{ qthumb }}" style="width:90px;border-radius:8px" alt="query"><span class="mut">Matching mode: {{ mode }} · {{ results|length }} best matches</span></div>
+{% if results is not none %}<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><img src="{{ qthumb }}" style="width:110px;border-radius:8px" alt="query">
+<div style="flex:1;min-width:260px">
+{% if product %}<div><b>Product page:</b> {{ product.name or '—' }}{% if product.brand %} · {{ product.brand }}{% endif %}{% if product.price_usd %} · retail {{ product.price_usd|money }}{% endif %}</div>{% endif %}
+{% if plan %}<div><b>Detected:</b> {{ plan.detected or '—' }}{% if tags %} <span class="mut">(garment: {% for l,p in tags.categories %}{{ l }} {{ (p*100)|round|int }}%{% if not loop.last %}, {% endif %}{% endfor %})</span>{% endif %}</div>
+<div><b>Searching for:</b> {{ plan.q_en or plan.keywords or '—' }}{% if plan.brand %} <span class="pill on">brand: {{ plan.brand }} (from {{ plan.brand_source }})</span>{% elif tags and tags.brands %} <span class="mut">· possible brands: {% for l,p in tags.brands[:2] %}{{ l }} {{ (p*100)|round|int }}%{% if not loop.last %}, {% endif %}{% endfor %} (add a hint to search a brand)</span>{% endif %}
+{% if plan.q_jp %} <span class="mut">· Yahoo JP: {{ plan.q_jp }}</span>{% endif %}</div>
+{% if info %}<div class="mut">Live: {% for k,v in info.status.items() %}{{ {'grailed':'Grailed','poshmark':'Poshmark','yahoojp':'Yahoo! Auctions JP','yahoojp_brand':'Yahoo JP (brand guess)'}.get(k,k) }} {{ v }}{% if not loop.last %} · {% endif %}{% endfor %} → {{ info.embedded }} photos compared in {{ info.t_total }} s</div>{% endif %}{% endif %}
+<div class="mut">Matching mode: {{ mode }} · {{ results|length }} best matches{% if live is not none %} ({{ live|length }} live){% endif %}</div>
+{% if prefill %}<form method="get" action="{{ url_for('new_watch') }}" style="margin-top:8px">{% for k,v in prefill.items() %}{% if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+<button class="btn sec">👁 Watch this item</button> <span class="mut">pre-fills a new watch with {{ prefill.name }}{% if prefill.poshmark_brand %}, {{ prefill.poshmark_brand }}{% endif %} and this photo as its reference</span></form>{% endif %}
+</div></div>
 <table style="margin-top:10px"><tr><th></th><th>Listing</th><th>Price</th><th>Similarity</th><th>Authenticity</th></tr>
 {% for r in results %}<tr><td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
-<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.live %} · live{% endif %}</span></td><td>{{ r.price|money }}</td>
+<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.live %} · <span class="pill on">live</span>{% else %} · <span class="pill">indexed</span>{% endif %}</span></td><td>{{ r.price|money }}</td>
 <td><b>{{ (r.sim*100)|round|int }}</b><br><span class="mut">{% for k,v in r.parts.items() %}{{ k }} {{ '%.2f'|format(v) }} {% endfor %}</span></td><td style="max-width:300px">{% include "_badges.html" %}</td></tr>
-{% else %}<tr><td colspan="5" class="mut">No indexed listings yet.</td></tr>{% endfor %}</table></div>{% endif %}{% endblock %}
+{% else %}<tr><td colspan="5" class="mut">No matches yet. Try a brand or keyword hint.</td></tr>{% endfor %}</table></div>{% endif %}{% endblock %}

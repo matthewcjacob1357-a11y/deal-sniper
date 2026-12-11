@@ -20,9 +20,10 @@
 <div><label>Check every (minutes, ≥15)</label><input name="interval_min" value="{{ w.interval_min or 30 }}"></div>
 <div><label><input type="checkbox" name="enabled" style="width:auto" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
 {% if new %}<b style="display:block;margin-top:12px">Sources</b><div class="grid">
-<div><label>Grailed designer path(s), comma</label><input name="grailed_paths" placeholder="rick-owens/footwear"></div>
-<div><label>Poshmark brand</label><input name="poshmark_brand" placeholder="Rick_Owens"></div>
-<div><label>Yahoo! Auctions Japan keywords</label><input name="yahoojp_query" placeholder="リックオウエンス ラモーンズ"></div></div>
+<div><label>Grailed designer path(s), comma</label><input name="grailed_paths" value="{{ w.grailed_paths or '' }}" placeholder="rick-owens/footwear"></div>
+<div><label>Poshmark brand</label><input name="poshmark_brand" value="{{ w.poshmark_brand or '' }}" placeholder="Rick_Owens"></div>
+<div><label>Yahoo! Auctions Japan keywords</label><input name="yahoojp_query" value="{{ w.yahoojp_query or '' }}" placeholder="リックオウエンス ラモーンズ"></div></div>
+{% if w.ref_token %}<input type="hidden" name="ref_token" value="{{ w.ref_token }}"><p class="mut">📷 Your visual-search photo will be attached as this watch's reference photo (used by the reference gate on every scan).</p>{% endif %}
 {% if is_admin %}<label>…or sources JSON (admin)</label><textarea name="sources" rows="3"></textarea>{% endif %}
 {% else %}<label>Sources (JSON)</label><textarea name="sources" rows="6">{{ w.sources if w.sources is string else (w.sources|tojson(indent=1)) }}</textarea>{% endif %}
 <p><button class="btn">Save</button></p></form>{% endblock %}

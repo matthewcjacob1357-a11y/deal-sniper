@@ -4,7 +4,7 @@ from functools import wraps
 
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for)
 
-from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, vision
+from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, tagger, vision
 from dealsniper.sources import STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -13,7 +13,7 @@ app.config["MAX_CONTENT_LENGTH"] = 7 * 1024 * 1024
 ADMIN_PW = os.environ.get("DS_ADMIN_PASSWORD", "")
 SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
-LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (4, 3600), "watch": (3, 86400),
+LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
           "ref": (12, 86400)}
 db.init()
 seeds.seed(db)
@@ -191,7 +191,7 @@ def _sources_from_simple(f):
     if f.get("grailed_paths"):
         src["grailed"] = {"paths": [p.strip().strip("/") for p in f["grailed_paths"].split(",") if p.strip()][:3]}
     if f.get("poshmark_brand"):
-        src["poshmark"] = {"brand": f["poshmark_brand"].strip().replace(" ", "_"), "query": f.get("query", "").strip()}
+        src["poshmark"] = {"brand": f["poshmark_brand"].strip().replace(" ", "_")[:60], "query": f.get("query", "").strip()}
     if f.get("yahoojp_query"):
         src["yahoojp"] = {"query": f["yahoojp_query"].strip()}
     return src
@@ -216,6 +216,8 @@ def new_watch():
             return render_template("edit.html", w={**blank, **request.form}, fees=scoring.FEES, new=True)
         d["created_by"] = ip_hash()
         wid = db.save_watch(d)
+        if search.attach_search_ref(wid, request.form.get("ref_token")):
+            flash("Your search photo was added as this watch's reference photo.")
         if d.get("product_url"):
             try:
                 res = search.import_product(wid, d["product_url"])
@@ -229,7 +231,9 @@ def new_watch():
                 flash(f"Product link: {e}")
         start_scan(db.get_watch(wid))
         return redirect(url_for("watch", wid=wid))
-    return render_template("edit.html", w=blank, fees=scoring.FEES, new=True)
+    pre = {k: request.args[k] for k in ("name", "niche", "query", "must_include", "retail", "product_url", "grailed_paths",
+                                        "poshmark_brand", "yahoojp_query", "ref_token") if request.args.get(k)}
+    return render_template("edit.html", w={**blank, **pre}, fees=scoring.FEES, new=True)
 
 
 @app.route("/watch/<int:wid>/edit", methods=["GET", "POST"])
@@ -311,43 +315,74 @@ def ref_img(rid):
 
 @app.route("/search", methods=["GET", "POST"])
 def visual_search():
-    results, err, qthumb, mode = None, None, None, None
+    v = {"results": None, "err": None, "qthumb": None, "mode": None, "plan": None, "info": None, "product": None,
+         "prefill": None, "tags": None, "live": None, "n_indexed": 0}
     if request.method == "POST":
-        live = bool(request.form.get("live_keywords"))
+        live = request.form.get("mode", "live") != "indexed"
         if limited("search") or (live and limited("live_search")):
-            err = "Search limit reached for this hour. Please try again later."
+            v["err"] = ("Live marketplace search is limited to 12 per hour; try 'Indexed only' or come back later."
+                        if live else "Search limit reached for this hour. Please try again later.")
         else:
             try:
-                up = request.files.get("photo")
-                qf = search.query_features(upload=up.read() if up and up.filename else None,
-                                           url=request.form.get("image_url"))
-                cands = search.indexed_candidates(include_quarantined=bool(request.form.get("show_fakes")))
-                if live:
-                    cands += search.live_candidates(request.form["live_keywords"][:80],
-                                                    (request.form.get("live_brand") or "").strip().replace(" ", "_") or None)
-                results = search.rank(qf, cands)
-                import base64
-                qthumb = "data:image/jpeg;base64," + base64.b64encode(qf["thumb"]).decode()
-                mode = "CLIP + colour + hash" if qf.get("emb") is not None else "colour + hash (CLIP unavailable)"
+                v.update(run_visual_search(request.form, request.files.get("photo"), live))
             except search.SearchError as e:
-                err = str(e)
-    return render_template("search.html", results=results, err=err, qthumb=qthumb, mode=mode, form=request.form)
+                v["err"] = str(e)
+    return render_template("search.html", form=request.form, **v)
+
+
+def run_visual_search(form, up, live):
+    import base64
+    data = up.read() if up and up.filename else None
+    qf, product, img_url = search.resolve_query(upload=data, url=form.get("image_url"))
+    show_fakes = bool(form.get("show_fakes"))
+    tags = tagger.tag(qf.get("emb"))
+    plan = search.plan_live(tags, form.get("hint", ""), product)
+    icands = search.indexed_candidates(include_quarantined=show_fakes)
+    indexed = search.rank_live(qf, icands, plan, show_fakes=True) if plan.get("category") else search.rank(qf, icands)
+    out = {"qthumb": "data:image/jpeg;base64," + base64.b64encode(qf["thumb"]).decode(), "tags": tags, "plan": plan,
+           "product": product, "n_indexed": len(indexed),
+           "mode": "CLIP + colour + hash" if qf.get("emb") is not None else "colour + hash (CLIP unavailable)"}
+    if live and plan["queries"]:
+        cands, info = search.live_candidates(qf, plan)
+        out["live"] = search.rank_live(qf, cands, plan, show_fakes=show_fakes)
+        out["info"] = info
+        out["results"] = search.merge_results(indexed, out["live"], need_category=bool(plan.get("category")))
+        app.logger.info("live search %s: %s", plan.get("q_en") or plan.get("detected"), info)
+    else:
+        out["results"] = indexed
+        if live:
+            out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
+    token = search.save_search_ref(qf, img_url)
+    out["prefill"] = search.watch_prefill(plan, product, token)
+    return out
 
 
 @app.post("/api/search")
 def api_search():
     if limited("search"):
         return jsonify({"error": "rate limited"}), 429
+    j = request.get_json(silent=True) or {}
+    live = str(request.values.get("live") or j.get("live") or "") in ("1", "true", "yes")
+    if live and limited("live_search"):
+        return jsonify({"error": "live search rate limited (12/hour)"}), 429
     try:
         up = request.files.get("photo")
-        qf = search.query_features(upload=up.read() if up and up.filename else None,
-                                   url=request.form.get("image_url") or (request.get_json(silent=True) or {}).get("image_url"))
+        qf, product, _ = search.resolve_query(upload=up.read() if up and up.filename else None,
+                                              url=request.form.get("image_url") or j.get("image_url"))
     except search.SearchError as e:
         return jsonify({"error": str(e)}), 400
-    res = search.rank(qf, search.indexed_candidates(), k=int(request.args.get("k", 12)))
-    keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id")
-    return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color",
-                    "results": [{k: r.get(k) for k in keep} for r in res]})
+    k = min(30, request.args.get("k", 12, type=int))
+    tags = tagger.tag(qf.get("emb"))
+    plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
+    icands = search.indexed_candidates()
+    res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
+    if live and plan["queries"]:
+        cands, info = search.live_candidates(qf, plan)
+        res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")))
+    keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live")
+    return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
+                    "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
+                    "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
 
 
 @app.route("/settings", methods=["GET", "POST"])

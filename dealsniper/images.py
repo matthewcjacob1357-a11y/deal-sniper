@@ -44,7 +44,7 @@ def store(url, f, error=None):
                    time.time(), error))
 
 
-def features_for(url, want_clip=True, refresh=False):
+def features_for(url, want_clip=True, refresh=False, gap=IMG_GAP, timeout=20, lane=0):
     """Features for an image URL (cached). Returns None if the image can't be fetched."""
     if not url:
         return None
@@ -53,7 +53,7 @@ def features_for(url, want_clip=True, refresh=False):
         if f and (f["emb"] is not None or not want_clip or not vision.clip_available()):
             return f
     try:
-        data = get(small_url(url), ttl=0, timeout=20, gap=IMG_GAP, max_bytes=vision.MAX_BYTES,
+        data = get(small_url(url), ttl=0, timeout=timeout, gap=gap, lane=lane, max_bytes=vision.MAX_BYTES,
                    headers={"Accept": "image/avif,image/webp,image/jpeg,image/*"})
         f = vision.features(data, want_clip=want_clip)
     except (Blocked, Exception) as e:  # broken/truncated images are just skipped

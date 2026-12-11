@@ -1,10 +1,28 @@
-"""Visual search (upload / image URL) and watch reference images."""
-import json, time
+"""Visual search (upload / image URL / product page) and watch reference images.
+
+Two layers:
+* indexed: every listing the watches have analysed in the last 30 days (instant);
+* live marketplace search (any clothing item): the photo is zero-shot tagged with
+  precomputed CLIP text embeddings (tagger), an optional brand/keyword hint overrides the
+  tags, and Grailed / Poshmark / Yahoo! Auctions Japan are queried politely in parallel.
+  At most LIVE_MAX thumbnails are fetched and embedded, then everything is reranked by
+  visual similarity (+ a small category-agreement bonus) within a hard time budget."""
+import json, re, secrets, threading, time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed, wait
 
 import numpy as np
 
-from . import db, images, product_import as pi, vision
+from . import db, filters, images, product_import as pi, tagger, taxonomy, vision
+from .fetch import Blocked
 from .sources import SOURCES
+
+LIVE_MAX = 24            # thumbnails embedded per live search
+LIVE_PER_SOURCE = 14
+SOURCE_BUDGET = 12.0     # seconds for listing pages
+TOTAL_BUDGET = 20.0      # seconds for the whole live search (gunicorn timeout is 120)
+LIVE_IMG_GAP = 0.25      # seconds between thumbnail requests to the same image CDN
+BRAND_ROUTE_P = 0.6      # photo-only: route by detected brand only when CLIP is this sure
+_pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="live")
 
 
 class SearchError(Exception):
@@ -42,6 +60,42 @@ def query_features(upload=None, url=None):
         raise SearchError("Couldn't read that image (use a JPEG, PNG or WebP under 6 MB).")
 
 
+_IMG_EXT = re.compile(r"\.(jpe?g|png|webp|gif|avif)(\?|$)", re.I)
+
+
+def looks_like_image_url(url):
+    u = (url or "").lower()
+    return bool(_IMG_EXT.search(u)) or any(h in u for h in ("cloudfront.net/posts", "media-assets.grailed", "auctions.c.yimg.jp",
+                                                           "images.", "/image/", "cdn.shopify.com/s/files"))
+
+
+def resolve_query(upload=None, url=None):
+    """Photo upload, direct image link, or an official product page link.
+    Returns (features, product dict or None, image url or None)."""
+    url = (url or "").strip()
+    if upload:
+        return query_features(upload=upload), None, None
+    if not url:
+        raise SearchError("Upload a photo or paste an image / product page link.")
+    if looks_like_image_url(url):
+        try:
+            return query_features(url=url), None, url
+        except SearchError as e:
+            if "isn't an image" not in str(e):
+                raise
+    try:
+        prod = pi.import_url(url)
+    except pi.ImportError_ as e:
+        raise SearchError(f"Couldn't read that link as an image or a product page: {e}")
+    errs = []
+    for img in (prod.get("images") or [])[:3]:
+        try:
+            return query_features(url=img), prod, img
+        except SearchError as e:
+            errs.append(str(e))
+    raise SearchError("Found the product page but couldn't load its photo" + (f" ({errs[0]})" if errs else "") + ".")
+
+
 def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
@@ -64,28 +118,246 @@ def indexed_candidates(days=30, include_quarantined=False):
     return out
 
 
-def live_candidates(keywords, brand_slug=None, limit=30):
-    """Optional live search: Yahoo JP for the keywords and Poshmark's brand page if a brand
-    is given. Photos are analysed on the fly (CLIP capped at `limit`)."""
-    got = []
-    if keywords:
-        try:
-            got += SOURCES["yahoojp"]({"query": keywords}, keywords)
-        except Exception:
-            pass
-    if brand_slug:
-        try:
-            got += SOURCES["poshmark"]({"brand": brand_slug, "query": keywords}, keywords)
-        except Exception:
-            pass
-    out = []
-    for l in got[:limit]:
-        f = images.features_for(l.get("image"))
-        if not f:
+# ------------------------------------------------------------------ live marketplace search
+def plan_live(tags=None, hint="", product=None):
+    """Decide what to search for. Text (hint / product page) beats the photo tags.
+    Returns {brand, brand_info, brand_source, category, color, keywords, queries, detected, suggest}."""
+    tags = tags or {}
+    hint = (hint or "").strip()[:80]
+    text = " ".join(x for x in (hint, (product or {}).get("name") or "") if x)
+    brand_name, brand_src = None, None
+    if hint and taxonomy.find_brand(hint):
+        brand_name, brand_src = taxonomy.find_brand(hint), "hint"
+    elif product and (product.get("brand") or taxonomy.find_brand(product.get("name") or "")):
+        brand_name, brand_src = taxonomy.find_brand(product.get("brand") or "") or taxonomy.find_brand(product.get("name") or "") \
+            or product.get("brand"), "product page"
+    elif tags.get("brand") and (tags.get("brand_p") or 0) >= BRAND_ROUTE_P:
+        brand_name, brand_src = tags["brand"], "photo"
+    info = taxonomy.resolve_brand(brand_name) if brand_name else None
+    cat = taxonomy.find_category(text) if text else None
+    cat_src = "text" if cat else None
+    if not cat and tags.get("category"):
+        cat, cat_src = tags["category"], "photo"
+    color = tags.get("color") if not hint else None
+    cdef = taxonomy.CATEGORIES.get(cat) if cat else None
+    # free-text keywords left after removing the brand words (e.g. "shadow project", "8 ball")
+    kw = taxonomy.norm(hint)
+    if info:
+        for a in [info["brand"]] + list(taxonomy.BRANDS.get(info["brand"], ([],))[0]):
+            kw = re.sub(r"(?<!\w)" + re.escape(taxonomy.norm(a)) + r"(?!\w)", " ", kw)
+    kw = re.sub(r"\s+", " ", kw).strip()
+    en_cat = cdef[1] if cdef else ""
+    col_en = taxonomy.COLORS.get(color or "", (0, "", ""))[1]
+    col_jp = taxonomy.COLORS.get(color or "", (0, "", ""))[2]
+    keywords = kw or en_cat
+    q_en = " ".join(x for x in ((info or {}).get("brand"), keywords) if x).strip()
+    kw_jp = kw
+    for w in (en_cat.split() if cdef else []):
+        kw_jp = re.sub(r"(?<!\w)" + re.escape(w) + r"s?(?!\w)", " ", kw_jp)
+    kw_jp = re.sub(r"\s+", " ", kw_jp).strip()
+    jp_parts = [(info or {}).get("jp") or "", kw_jp, cdef[2] if cdef else ""]
+    if not info and col_jp:
+        jp_parts.insert(0, col_jp)
+    q_jp = " ".join(dict.fromkeys(x for x in jp_parts if x)).strip() or q_en
+    queries = {}
+    if info:
+        gpath = info["grailed"] + (f"/{cdef[3]}" if cdef else "")
+        queries["grailed"] = {"paths": [gpath]}
+        queries["poshmark"] = {"brand": info["poshmark"], "query": keywords}
+    elif cdef:
+        queries["grailed"] = {"paths": [f"categories/{cdef[3]}"]}
+        queries["poshmark"] = {"category": cdef[4], "query": " ".join(x for x in (col_en, keywords) if x)}
+    if q_jp:
+        queries["yahoojp"] = {"query": q_jp}
+    # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
+    suspect = None
+    if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
+        suspect = tags["brand"]
+        queries["yahoojp_brand"] = {"query": f"{taxonomy.BRANDS[suspect][3]} {cdef[2]}"}
+    detected = tagger.describe({**tags, "brand": None}) if tags else ""
+    return {"brand": (info or {}).get("brand"), "brand_info": info, "brand_source": brand_src, "suspect_brand": suspect,
+            "category": cat, "category_source": cat_src, "color": color, "keywords": keywords,
+            "q_en": q_en, "q_jp": q_jp, "queries": queries, "detected": detected,
+            "niche": cdef[5] if cdef else "other"}
+
+
+_SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp"}
+
+
+def _run_source(name, params):
+    fn = SOURCES[_SRC_FN[name]]
+    return fn(params, params.get("query") or "", timeout=SOURCE_BUDGET - 1)
+
+
+def live_noise(l):
+    """Reason to drop a live listing outright ('' = keep)."""
+    t = l.get("title") or ""
+    if (l.get("price") or 0) <= 0:
+        return "no price"
+    if filters.WANTED.search(t):
+        return "wanted post"
+    if filters.ACCESSORY.search(t):
+        return "accessory / packaging"
+    if filters.BROKEN.search(t):
+        return "incomplete"
+    if filters.KIDS.search(t):
+        return "kids"
+    return ""
+
+
+def _kw_overlap(title, words):
+    t = (title or "").lower()
+    return sum(1 for w in words if w and w in t)
+
+
+def select_lane(items, plan, quota, seen):
+    """One source's candidates: noise-filtered, de-duped across sources, keyword hits first."""
+    words = [w for w in re.split(r"\s+", taxonomy.norm(plan.get("keywords") or "")) if len(w) > 2]
+    if plan.get("category"):
+        words += [taxonomy.CATEGORIES[plan["category"]][2]]
+    lane = []
+    for l in items:
+        if l["id"] in seen or not l.get("image") or live_noise(l):
             continue
-        out.append({**l, "emb": f["emb"], "phash": f["phash"], "dhash": f["dhash"], "color": f["color"],
-                    "verdict": "Live (not yet assessed)", "auth_score": None, "reasons": [], "live": True})
-    return out
+        seen.add(l["id"])
+        lane.append(l)
+    lane.sort(key=lambda l: -_kw_overlap(l["title"], words))   # stable: newest first within ties
+    return lane[:quota]
+
+
+def _feat(url):
+    # two polite lanes per image CDN (thumbnails only; listing pages stay one-at-a-time per host)
+    return images.features_for(url, gap=LIVE_IMG_GAP, timeout=8, lane=1 + (sum(map(ord, url)) % 2))
+
+
+def _as_candidate(l, x):
+    fake = filters.is_fake(f"{l.get('title') or ''} {l.get('extra') or ''}")
+    return {**l, "emb": x["emb"], "phash": x["phash"], "dhash": x["dhash"], "color": x["color"],
+            "verdict": "Replica wording" if fake else "Live · not yet assessed", "auth_score": None,
+            "reasons": [{"signal": "Wording", "label": "replica wording", "impact": -30,
+                         "detail": "Replica/fake wording in the title"}] if fake else [],
+            "live": True, "fake_words": fake, "cat": tagger.category_of(x.get("emb"))}
+
+
+def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, limit=LIVE_MAX):
+    """Pipelined live search: every source is fetched in parallel and, as soon as one returns,
+    its best `quota` listings start downloading thumbnails (per-CDN polite gap) while the
+    other sources are still loading. Hard deadline; stragglers are dropped, never retried.
+    Returns (candidates with features, info)."""
+    t0 = time.time()
+    deadline = t0 + budget
+    queries = plan.get("queries") or {}
+    quota = max(4, min(LIVE_PER_SOURCE, limit // max(1, len(queries))))
+    src = {_pool.submit(run, n, p): n for n, p in queries.items()}
+    imgs, status, seen, fetched = {}, {}, set(), 0
+    try:
+        for f in as_completed(src, timeout=SOURCE_BUDGET):
+            n = src[f]
+            try:
+                items = f.result()
+                status[n] = f"ok ({len(items)})"
+                fetched += len(items)
+            except Blocked as e:
+                status[n], items = f"blocked: {e}", []
+            except Exception as e:
+                status[n], items = f"error: {type(e).__name__}", []
+            for l in select_lane(items, plan, quota, seen):
+                imgs[_pool.submit(feat, l["image"])] = l
+    except FuturesTimeout:
+        pass
+    for f, n in src.items():
+        status.setdefault(n, "timed out")
+    t1 = time.time()
+    done, pending = wait(imgs, timeout=max(0.5, deadline - time.time()))
+    for f in pending:
+        f.cancel()
+    out = [_as_candidate(imgs[f], f.result()) for f in imgs if f in done and not f.exception() and f.result()]
+    return out, {"status": status, "fetched": fetched, "considered": len(imgs), "embedded": len(out),
+                 "skipped": len(pending), "t_pages": round(t1 - t0, 1), "t_total": round(time.time() - t0, 1)}
+
+
+def rank_live(qf, cands, plan, k=24, show_fakes=False):
+    """Visual similarity + category agreement (same garment +0.08, same Grailed department +0.03)."""
+    qcat = plan.get("category")
+    qdept = taxonomy.CATEGORIES[qcat][3] if qcat in taxonomy.CATEGORIES else None
+    res = []
+    for c in cands:
+        if c.get("fake_words") and not show_fakes:
+            continue
+        s, parts = vision.similarity(qf, c)
+        bonus = 0.0
+        if qcat and "cat" not in c:
+            c = {**c, "cat": tagger.category_of(c.get("emb"))}
+        if qcat and c.get("cat"):
+            if c["cat"] == qcat:
+                bonus = 0.08
+            elif taxonomy.CATEGORIES.get(c["cat"], [None] * 4)[3] == qdept:
+                bonus = 0.03
+        if bonus:
+            parts["category"] = bonus
+        res.append({**{k_: v for k_, v in c.items() if k_ != "emb"}, "sim": round(min(1.0, s + bonus), 4), "parts": parts})
+    res.sort(key=lambda r: -r["sim"])
+    return res[:k]
+
+
+def merge_results(indexed, live, k=30, strong=0.55, need_category=False):
+    """Live matches first-class; indexed matches kept when strong (and, when the query's garment
+    is known, only if they are the same kind of garment). De-duped by listing id/url."""
+    seen, out = set(), []
+    keep = [r for r in indexed if r["sim"] >= strong and (not need_category or "category" in r.get("parts", {}))]
+    for r in sorted(live + keep, key=lambda r: -r["sim"]):
+        keys = {r.get("url") or r.get("id"), ("t", (r.get("title") or "").strip().lower(), r.get("phash"))}
+        if keys & seen:   # same listing, or the same photo + title relisted by one seller
+            continue
+        seen |= keys
+        out.append(r)
+    return out[:k]
+
+
+# ------------------------------------------------------------------ "Watch this item"
+def save_search_ref(qf, image_url=None):
+    """Keep the query photo's features for a day so 'Watch this item' can attach it as a reference."""
+    tok = secrets.token_urlsafe(12)
+    now = time.time()
+    with db.conn() as c:
+        c.execute("DELETE FROM search_refs WHERE created_at < ?", (now - 86400,))
+        c.execute("INSERT INTO search_refs(token, image_url, phash, dhash, color, emb, thumb, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                  (tok, image_url or "", qf["phash"], qf["dhash"], json.dumps(qf["color"]), vision.to_bytes(qf.get("emb")),
+                   qf["thumb"], now))
+    return tok
+
+
+def attach_search_ref(wid, token):
+    """Copy a saved search photo into the watch's reference photos. Returns True if attached."""
+    if not token:
+        return False
+    with db.conn() as c:
+        r = c.execute("SELECT * FROM search_refs WHERE token=?", (token[:40],)).fetchone()
+        if not r:
+            return False
+        c.execute("INSERT INTO refs(watch_id, source, image_url, phash, color, emb, thumb, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                  (wid, "visual search", r["image_url"] or "", r["phash"], r["color"], r["emb"], r["thumb"], time.time()))
+    return True
+
+
+def watch_prefill(plan, product=None, token=None, retail=None):
+    """Fields for /watches/new from a search (brand, query, sources, reference photo token)."""
+    info = plan.get("brand_info")
+    cdef = taxonomy.CATEGORIES.get(plan.get("category") or "")
+    name = (product or {}).get("name") or " ".join(x for x in (plan.get("brand"), plan.get("keywords")) if x) or "Visual search item"
+    must = ""
+    if cdef:
+        must = "|".join(dict.fromkeys(x for x in (cdef[1].split()[-1], cdef[2].split()[-1]) if x))
+    pre = {"name": name[:80], "niche": plan.get("niche") or "other", "query": (plan.get("keywords") or "")[:80],
+           "must_include": must, "yahoojp_query": plan.get("q_jp") or "", "ref_token": token or "",
+           "product_url": (product or {}).get("url") or "", "grailed_paths": "", "poshmark_brand": ""}
+    if info:
+        pre["grailed_paths"] = info["grailed"] + (f"/{cdef[3]}" if cdef else "")
+        pre["poshmark_brand"] = info["poshmark"]
+    r = retail or (product or {}).get("price_usd")
+    if r:
+        pre["retail"] = round(float(r))
+    return pre
 
 
 def rank(qf, candidates, k=24):

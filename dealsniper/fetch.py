@@ -41,7 +41,9 @@ def robots_ok(url):
     return hit[0].can_fetch(UA, url)
 
 
-def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max_bytes=None):
+def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max_bytes=None, lane=0):
+    """lane > 0 gives a request its own polite queue on the host (used only for image CDNs,
+    so a live search keeps at most 2 thumbnail requests in flight per CDN)."""
     now = time.time()
     with _lock:
         c = _cache.get(url)
@@ -49,7 +51,7 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max
         return c[1]
     if check_robots and not robots_ok(url):
         raise Blocked("robots.txt disallows " + urllib.parse.urlsplit(url).path)
-    host = urllib.parse.urlsplit(url).netloc
+    host = urllib.parse.urlsplit(url).netloc + (f"#{lane}" if lane else "")
     with _lock:
         hl = _host_locks.setdefault(host, threading.Lock())
     with hl:

@@ -36,6 +36,8 @@ CREATE INDEX IF NOT EXISTS ix_photo_phash ON photo_index(phash);
 CREATE TABLE IF NOT EXISTS refs (
   id {PK}, watch_id INTEGER, source TEXT, image_url TEXT, phash TEXT, color TEXT, emb {BLOB}, thumb {BLOB},
   created_at REAL);
+CREATE TABLE IF NOT EXISTS search_refs (
+  token TEXT PRIMARY KEY, image_url TEXT, phash TEXT, dhash TEXT, color TEXT, emb {BLOB}, thumb {BLOB}, created_at REAL);
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS alerts (id {PK}, ts REAL, watch_id INTEGER, listing_id TEXT, channel TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS rate_events (id {PK}, rkey TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);
