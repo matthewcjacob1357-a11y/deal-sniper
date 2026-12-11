@@ -15,6 +15,7 @@ SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
           "ref": (12, 86400)}
+BOOT = time.time()
 db.init()
 seeds.seed(db)
 _running = set()
@@ -449,7 +450,8 @@ def healthz():
         dbok = True
     except Exception:
         n, dbok = None, False
-    return jsonify({"ok": dbok, "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
+    return jsonify({"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
+                    "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
                     "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
                     "listings": n, "scanning": sorted(_running)}), (200 if dbok else 503)
 
