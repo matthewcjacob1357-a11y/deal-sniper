@@ -20,6 +20,24 @@ _lock = threading.Lock()
 _sess = None
 
 
+SOFT_LIMIT_MB = int(os.environ.get("DS_SOFT_RSS_MB", "420"))   # Render free = 512 MB hard
+
+
+def rss_mb():
+    try:
+        for line in open("/proc/self/status"):
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return None
+
+
+def memory_tight():
+    r = rss_mb()
+    return r is not None and r >= SOFT_LIMIT_MB
+
+
 def clip_available():
     return os.environ.get("DS_DISABLE_CLIP") != "1" and os.path.exists(MODEL)
 

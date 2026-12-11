@@ -251,6 +251,9 @@ def live_busy():
 def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, limit=LIVE_MAX):
     if not LIVE_LOCK.acquire(timeout=budget):
         raise SearchError("Another live search is running on this small free server; try again in a few seconds.")
+    if vision.memory_tight():
+        LIVE_LOCK.release()
+        raise SearchError("The free server is busy scanning right now; try again in a minute or use 'Indexed only'.")
     try:
         return _live_candidates(qf, plan, budget, run, feat, limit)
     finally:

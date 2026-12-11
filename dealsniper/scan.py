@@ -1,11 +1,12 @@
 """Run one watch: fetch every source, text-filter, analyse photos, run the
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
-import json, os, re, time
+import logging, json, os, re, time
 
 from . import alerts, authenticity, db, filters, images, scoring, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
+log = logging.getLogger("dealsniper.scan")
 MAX_NEW_IMAGES = int(os.environ.get("DS_MAX_NEW_IMAGES", "80"))
 
 
@@ -60,13 +61,20 @@ def photo_history(exclude_ids, days=60):
     return [r for r in rows if r["listing_id"] not in exclude_ids]
 
 
+def _mem(watch, stage):
+    log.warning("scan %s %s: rss=%sMB", watch.get("id"), stage, vision.rss_mb())
+
+
 def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for):
-    """Hashes/colour for every photo; CLIP only for text-clean listings. Cached per URL."""
+    """Hashes/colour for every photo; CLIP only for text-clean listings. Cached per URL.
+    Stops fetching new photos if the process nears the free instance's memory limit."""
     new = 0
     for l in sorted(listings, key=lambda x: bool(x.get("text_reason"))):  # clean ones first
         if not l.get("image"):
             l["feat"] = None
             continue
+        if new and new % 10 == 0 and vision.memory_tight():
+            budget = new
         f = images.cached(l["image"])
         want_clip = not l.get("text_reason")
         if f is None or (want_clip and f.get("emb") is None and vision.clip_available()):
@@ -82,7 +90,9 @@ def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for):
 def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=True):
     now = now or time.time()
     if listings is None:
+        _mem(watch, "start")
         listings, status = fetch_all(watch)
+        _mem(watch, f"fetched {len(listings)}")
     else:
         listings, status = dedupe(listings), {"fixture": f"ok ({len(listings)})"}
     for l in listings:
@@ -92,6 +102,8 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         l.setdefault("feat", None)
     n_img = attach_features(listings) if analyse_images else 0
     status["photos"] = f"{sum(1 for l in listings if l.get('feat'))} analysed ({n_img} new)"
+    if listings and analyse_images:
+        _mem(watch, f"photos {n_img} new")
     refs = load_refs(watch["id"])
     with db.conn() as c:
         first_scan = c.execute("SELECT COUNT(*) AS n FROM listings WHERE watch_id=?", (watch["id"],)).fetchone()["n"] == 0
