@@ -263,39 +263,72 @@ def _db_put(db, pairs):
 
 
 # ---------------------------------------------------------------- remote
-_state = {"cool_until": 0.0, "last": 0.0, "fails": 0}
+# Several free providers, tried in order; each one has its own health + cool-down, so a provider that rate-limits this
+# server's IP (Render's shared egress gets 429s from Google at times) just drops out for a while and the next one answers.
+_prov = {}
 _rlock = threading.Lock()
-
-
-def cooling():
-    return time.time() < _state["cool_until"]
-
-
-def reset():
-    """Forget memory cache + cool-down (tests)."""
-    MEM.clear()
-    _state.update(cool_until=0.0, last=0.0, fails=0)
+_state = {"last": 0.0}
 
 
 class _Remote(Exception):
     pass
 
 
-def _http(url, data, timeout):
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"})
+class _Quota(Exception):
+    """Provider says its free quota is used up (cool down for a long time)."""
+
+
+def _pname(fn):
+    return getattr(fn, "__name__", type(fn).__name__)
+
+
+def _pst(fn):
+    return _prov.setdefault(_pname(fn), {"ok": 0, "fail": 0, "fails": 0, "last": "", "cool_until": 0.0})
+
+
+def cooling():
+    """True when every provider is cooling down (the remote is skipped entirely: pages never wait on it)."""
+    now = time.time()
+    return not ENDPOINTS or all(now < _pst(f)["cool_until"] for f in ENDPOINTS)
+
+
+def reset():
+    """Forget memory cache + provider health (tests)."""
+    MEM.clear()
+    _prov.clear()
+    _state.update(last=0.0)
+
+
+def provider_status():
+    now = time.time()
+    return {n: {"ok": v["ok"], "fail": v["fail"], "last": v["last"], "cool_s": max(0, int(v["cool_until"] - now))}
+            for n, v in _prov.items()}
+
+
+def _http(url, data, timeout, headers=None):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded",
+                                                          **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
-def _gtx(texts, sl, timeout):
+def gtx(texts, sl, timeout):
+    """translate.googleapis.com (client=gtx): one POST, titles newline-separated."""
     body = urllib.parse.urlencode({"client": "gtx", "sl": sl, "tl": "en", "dt": "t", "q": "\n".join(texts)}).encode()
     j = json.loads(_http("https://translate.googleapis.com/translate_a/single", body, timeout))
     return "".join((p[0] or "") for p in j[0] if p).split("\n")
 
 
-def _dict_chrome(texts, sl, timeout):
-    body = urllib.parse.urlencode([("client", "dict-chrome-ex"), ("sl", sl if sl != "auto" else "auto"), ("tl", "en")]
-                                  + [("q", t) for t in texts]).encode()
+def gtx_web(texts, sl, timeout):
+    """Same API on translate.google.com (a separate host / rate bucket)."""
+    body = urllib.parse.urlencode({"client": "gtx", "sl": sl, "tl": "en", "dt": "t", "ie": "UTF-8", "oe": "UTF-8", "q": "\n".join(texts)}).encode()
+    j = json.loads(_http("https://translate.google.com/translate_a/single", body, timeout))
+    return "".join((p[0] or "") for p in j[0] if p).split("\n")
+
+
+def dict_chrome(texts, sl, timeout):
+    """clients5.google.com (Chrome's dictionary extension endpoint): multiple q= in one POST."""
+    body = urllib.parse.urlencode([("client", "dict-chrome-ex"), ("sl", sl), ("tl", "en")] + [("q", t) for t in texts]).encode()
     j = json.loads(_http("https://clients5.google.com/translate_a/t", body, timeout))
     if isinstance(j, list) and j and isinstance(j[0], list):   # sl=auto answers [[text, lang], ...]
         j = [x[0] for x in j]
@@ -304,11 +337,48 @@ def _dict_chrome(texts, sl, timeout):
     return [str(x) for x in j]
 
 
-ENDPOINTS = (_gtx, _dict_chrome)
+def mymemory(texts, sl, timeout, deadline=None):
+    """api.mymemory.translated.net (anonymous: ~5,000 chars/day per IP, 500 bytes per query): one request per title.
+    Returns None for titles it could not do (out of time / low-confidence match)."""
+    out, t_end = [], time.time() + timeout
+    for t in texts:
+        if time.time() > t_end - 1.0:
+            out.append(None)
+            continue
+        q = t[:140]
+        url = "https://api.mymemory.translated.net/get?" + urllib.parse.urlencode({"q": q, "langpair": f"{sl if sl != 'auto' else 'ja'}|en"})
+        j = json.loads(_http(url, None, max(1.0, t_end - time.time()), {"Content-Type": "application/json"}))
+        txt = (j.get("responseData") or {}).get("translatedText") or ""
+        if j.get("quotaFinished") or "MYMEMORY WARNING" in txt.upper() or str(j.get("responseStatus")) == "429":
+            raise _Quota("mymemory daily quota used")
+        match = (j.get("responseData") or {}).get("match")
+        ok = str(j.get("responseStatus")) == "200" and txt and (match is None or float(match) >= 0.5)
+        out.append(unescape_html(txt) if ok else None)
+        time.sleep(0.25)
+    return out
+
+
+def unescape_html(s):
+    import html
+    return html.unescape(s)
+
+
+ENDPOINTS = (gtx, gtx_web, dict_chrome, mymemory)
+
+
+def _fail(fn, why, cool):
+    st = _pst(fn)
+    st["fail"] += 1
+    st["fails"] += 1
+    st["last"] = why
+    if cool:
+        st["cool_until"] = time.time() + cool * min(4, st["fails"])
+        log.warning("translate: %s -> %s, cooling down %ss", _pname(fn), why, int(st["cool_until"] - time.time()))
 
 
 def _call(texts, sl, deadline):
-    """One batched request with pacing; returns a list of len(texts) strings or raises _Remote."""
+    """One batched request (with pacing) via the first healthy provider; list of len(texts) (None = not translated).
+    Raises _Remote when no provider could answer."""
     if not REMOTE or cooling():
         raise _Remote("remote disabled / cooling down")
     wait_s = _state["last"] + MIN_GAP - time.time()
@@ -316,29 +386,42 @@ def _call(texts, sl, deadline):
         if time.time() + wait_s >= deadline:
             raise _Remote("no time left")
         time.sleep(wait_s)
-    last_err, http_fail = None, False
+    last_err = None
     for fn in ENDPOINTS:
+        st = _pst(fn)
         left = deadline - time.time()
         if left < 0.4:
             break
+        if time.time() < st["cool_until"]:
+            continue
         with _rlock:
             _state["last"] = time.time()
         try:
             out = fn(texts, sl, min(left, 8))
-        except urllib.error.HTTPError as e:   # 429 arrives as a 302 to the 'sorry' page, then 429
-            last_err, http_fail = e, e.code in (429, 403, 503)
-            continue
-        except Exception as e:   # timeout, DNS, bad JSON ...
+        except urllib.error.HTTPError as e:   # Google's 429 arrives as a 302 to the 'sorry' page, then 429
+            _fail(fn, f"HTTP {e.code}", COOLDOWN if e.code in (429, 403, 503) else 0)
             last_err = e
             continue
-        if len(out) == len(texts):
-            _state["fails"] = 0
-            return out
-        last_err = _Remote(f"{getattr(fn, '__name__', 'endpoint')}: got {len(out)} for {len(texts)}")
-    if http_fail and not (isinstance(last_err, _Remote)):
-        _state["fails"] += 1
-        _state["cool_until"] = time.time() + COOLDOWN * min(4, _state["fails"])
-        log.warning("translate: rate limited (%s), cooling down %ss", last_err, int(_state["cool_until"] - time.time()))
+        except _Quota as e:
+            _fail(fn, "quota", 3600)
+            last_err = e
+            continue
+        except Exception as e:   # timeout, DNS, bad JSON ...
+            _fail(fn, type(e).__name__, 0)
+            last_err = e
+            continue
+        if len(out) != len(texts):
+            _fail(fn, f"count {len(out)}!={len(texts)}", 0)
+            last_err = _Remote(f"{_pname(fn)}: got {len(out)} for {len(texts)}")
+            continue
+        if not any(out):
+            _fail(fn, "empty", 0)
+            last_err = _Remote(f"{_pname(fn)}: empty")
+            continue
+        st["ok"] += 1
+        st["fails"] = 0
+        st["last"] = "ok"
+        return out
     raise last_err if isinstance(last_err, _Remote) else _Remote(str(last_err))
 
 
@@ -356,7 +439,8 @@ def _remote_group(items, sl, deadline, res):
             _remote_group(items[mid:], sl, deadline, res)
         return
     for (src, _), en in zip(items, out):
-        res[src] = en
+        if en:
+            res[src] = en
 
 
 # ---------------------------------------------------------------- public API
@@ -510,7 +594,7 @@ def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_d
 
 def stats(db=None):
     d = _dbmod(db)
-    out = {"remote": REMOTE, "cooling": cooling(), "mem_cache": len(MEM), "backfilled": _bf["done"]}
+    out = {"remote": REMOTE, "cooling": cooling(), "providers": provider_status(), "mem_cache": len(MEM), "backfilled": _bf["done"]}
     try:
         with d.conn() as c:
             out["translated"] = c.execute("SELECT COUNT(*) AS n FROM listings WHERE title_en<>'' AND title_en<>title").fetchone()["n"]

@@ -169,6 +169,36 @@ def test_rate_limit_cools_down_then_skips_remote(remote):
     assert len(remote.calls) == 1                                    # cooling down: no request at all, page stays fast
 
 
+def test_provider_chain_falls_through_and_remembers_health(monkeypatch):
+    bad, good = Fake("429"), Fake()
+    bad.__name__, good.__name__ = "google_blocked", "second_provider"
+    monkeypatch.setattr(T, "REMOTE", True)
+    monkeypatch.setattr(T, "MIN_GAP", 0)
+    monkeypatch.setattr(T, "ENDPOINTS", (bad, good))
+    t = "ストーンアイランド メンズ ジャケット"
+    assert T.translate_batch([t], db=db)[t] == "Stone Island Men's Jacket"
+    assert len(bad.calls) == 1 and len(good.calls) == 1 and not T.cooling()          # only ONE provider is cooling
+    T.translate_batch(["ラモーンズ レザー コート"], db=db)
+    assert len(bad.calls) == 1 and len(good.calls) == 2                                # the blocked provider is skipped, no wasted wait
+    st = T.provider_status()
+    assert st["google_blocked"]["last"] == "HTTP 429" and st["google_blocked"]["cool_s"] > 0 and st["second_provider"]["ok"] == 2
+    good.mode = "429"
+    T.translate_batch(["ステューシー ナイロンジャケット"], db=db)
+    assert T.cooling()                                                                  # everyone cooling -> remote skipped
+
+
+def test_mymemory_provider_parses_quota_and_confidence(monkeypatch):
+    seq = iter([json.dumps({"responseData": {"translatedText": "Stussy &amp; Co jacket", "match": 0.85}, "responseStatus": 200}),
+                json.dumps({"responseData": {"translatedText": "junk", "match": 0.2}, "responseStatus": 200}),
+                json.dumps({"responseData": {"translatedText": "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY", "match": 0},
+                            "quotaFinished": True, "responseStatus": 200})])
+    monkeypatch.setattr(T, "_http", lambda *a, **k: next(seq))
+    monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    assert T.mymemory(["ステューシー ジャケット", "謎"], "ja", 5) == ["Stussy & Co jacket", None]
+    with pytest.raises(T._Quota):
+        T.mymemory(["ステューシー ジャケット"], "ja", 5)
+
+
 def test_count_mismatch_splits_batch_then_falls_back(remote):
     remote.mode = "short_big"
     titles = ["ストーンアイランド メンズ ジャケット", "ラモーンズ レザー コート", "ステューシー ナイロンジャケット", "マルジェラ　ジャーマントレーナー　42"]
