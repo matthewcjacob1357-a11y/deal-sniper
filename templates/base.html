@@ -13,7 +13,7 @@ else if(t.classList.contains('th')){s.className='thx';s.title='Photo unavailable
 document.addEventListener('error',function(e){miss(e.target)},true);
 document.addEventListener('DOMContentLoaded',function(){[].forEach.call(document.images,function(i){if(i.complete&&i.src&&!i.naturalWidth)miss(i)})})})();</script>
 <title>{% block title %}Deal Sniper{% endblock %}</title>
-<style>
+<style>.pill.tr{font-size:10px;line-height:1.5;padding:0 6px;margin-left:6px;cursor:help;vertical-align:middle;opacity:.8}
 :root{--bg:#0d0f12;--card:#161a20;--line:#262c35;--txt:#e7eaee;--mut:#8b95a3;--acc:#3ddc97;--warn:#f5b041;--bad:#ef5b5b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
@@ -109,7 +109,7 @@ html[data-img=large] .gc .pr{font-size:20px}html[data-img=xl] .gc .pr{font-size:
 .dispbar{order:4;flex:1 1 100%;margin-left:0;flex-wrap:wrap;gap:8px}main{padding:14px}.f-q{max-width:none}
 table.v-table{display:block;overflow-x:auto}.zm-info{padding:10px 12px}}
 .optrow{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0}.optrow label{display:flex;align-items:center;gap:6px;margin:0;color:var(--txt);font-size:14px}.optrow input{width:auto}
-</style></head><body>
+</style></head><body data-tr="{{ 1 if ds_tr else 0 }}">
 <header><a class="brand" href="{{ url_for('index') }}">🎯 DEAL SNIPER</a>
 <nav class="nav" aria-label="Main">{% for ep, label in page_links %}<a href="{{ url_for(ep) }}"{% if endpoint == ep %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 <span class="dispbar" aria-label="Display"><span class="seg" role="group" aria-label="Layout" id="seg-view"><button type="button" data-ds="view" data-v="gallery" title="Product gallery: big photos">▦ Gallery</button><button type="button" data-ds="view" data-v="table" title="Compact table">☰ Table</button></span>
@@ -130,6 +130,7 @@ paint();
 /* Saved listings: localStorage 'ds_saved' = [{url,title,price,image,platform,size,gender,savedAt}], newest first. No account, no server. */
 var SK='ds_saved',zm=document.getElementById('zm'),tt=document.getElementById('totop'),lastFocus=null;
 function load(){try{var a=JSON.parse(localStorage.getItem(SK)||'[]');return Array.isArray(a)?a.filter(function(x){return x&&typeof x.url==='string'&&x.url}):[]}catch(e){return []}}
+function dt(l){return(document.body.getAttribute('data-tr')!=='0'&&l.en)?l.en:(l.title||'')}
 function lof(el){var h=el&&el.closest&&el.closest('[data-l]');if(!h)return null;try{return JSON.parse(h.getAttribute('data-l'))}catch(e){return null}}
 function sync(){var a=load(),have={};a.forEach(function(x){have[x.url]=1});
  [].forEach.call(document.querySelectorAll('.sv'),function(b){var l=lof(b),on=!!(l&&have[l.url]);b.setAttribute('aria-pressed',on);b.textContent=on?'♥':'♡';
@@ -137,16 +138,16 @@ function sync(){var a=load(),have={};a.forEach(function(x){have[x.url]=1});
  [].forEach.call(document.querySelectorAll('.saved-count'),function(e){e.textContent=a.length})}
 function put(a){try{localStorage.setItem(SK,JSON.stringify(a))}catch(e){}sync();document.dispatchEvent(new CustomEvent('ds:saved'))}
 function toggle(l){var a=load(),i=a.map(function(x){return x.url}).indexOf(l.url);
- if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,savedAt:Date.now()});put(a.slice(0,500))}
-window.DS={load:load,put:put,sync:sync,toggle:toggle,lof:lof,zoom:function(l,f){openZoom(l,f)}};
+ if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,en:l.en||'',price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,savedAt:Date.now()});put(a.slice(0,500))}
+window.DS={dt:dt,load:load,put:put,sync:sync,toggle:toggle,lof:lof,zoom:function(l,f){openZoom(l,f)}};
 window.addEventListener('storage',function(e){if(e.key===SK){sync();document.dispatchEvent(new CustomEvent('ds:saved'))}});
 /* quick-zoom photo modal */
 function web(u){return /^https?:\/\//i.test(u||'')}
 function openZoom(l,from){if(!l||!zm)return;lastFocus=from||document.activeElement;var box=zm.querySelector('.zm-img');box.textContent='';
- if(web(l.image)){var im=new Image();im.alt=l.title||'';im.referrerPolicy='no-referrer';im.src=l.image;box.appendChild(im)}
+ if(web(l.image)){var im=new Image();im.alt=dt(l);im.referrerPolicy='no-referrer';im.src=l.image;box.appendChild(im)}
  else{var s=document.createElement('span');s.className='noimg';s.textContent='Photo unavailable';box.appendChild(s)}
- zm.querySelector('.zm-t').textContent=l.title||'';
- zm.querySelector('.zm-m').textContent=[l.price!=null?'$'+Math.round(l.price).toLocaleString('en-US'):'',l.platform].filter(Boolean).join(' · ');
+ var zt=zm.querySelector('.zm-t');zt.textContent=dt(l);if(dt(l)!==(l.title||''))zt.title='Original: '+l.title;else zt.removeAttribute('title');
+ zm.querySelector('.zm-m').textContent=[l.price!=null?'$'+Math.round(l.price).toLocaleString('en-US'):'',l.platform,dt(l)!==(l.title||'')?'EN · translated':''].filter(Boolean).join(' · ');
  var a=zm.querySelector('.zm-open');if(web(l.url)){a.href=l.url;a.style.display=''}else{a.removeAttribute('href');a.style.display='none'}
  zm.hidden=false;d.style.overflow='hidden';zm.querySelector('.zm-x').focus()}
 function closeZoom(){if(!zm||zm.hidden)return;zm.hidden=true;d.style.overflow='';zm.querySelector('.zm-img').textContent='';if(lastFocus&&lastFocus.focus&&document.contains(lastFocus))lastFocus.focus()}

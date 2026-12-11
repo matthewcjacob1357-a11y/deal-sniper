@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS refs (
 CREATE TABLE IF NOT EXISTS search_refs (
   token TEXT PRIMARY KEY, image_url TEXT, phash TEXT, dhash TEXT, color TEXT, emb {BLOB}, thumb {BLOB}, created_at REAL);
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS translations (src TEXT PRIMARY KEY, en TEXT NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS alerts (id {PK}, ts REAL, watch_id INTEGER, listing_id TEXT, channel TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS rate_events (id {PK}, rkey TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_rate ON rate_events(rkey, kind, at);
@@ -156,10 +157,11 @@ def init():
 
 def _migrate(c):
     """Columns added after the first deploy (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
-    if IS_PG:
-        c.execute("ALTER TABLE listings ADD COLUMN IF NOT EXISTS gender TEXT")
-    elif not any(r["name"] == "gender" for r in c.execute("PRAGMA table_info(listings)").fetchall()):
-        c.execute("ALTER TABLE listings ADD COLUMN gender TEXT")
+    for col, decl in (("gender", "TEXT"), ("title_en", "TEXT DEFAULT ''")):
+        if IS_PG:
+            c.execute(f"ALTER TABLE listings ADD COLUMN IF NOT EXISTS {col} {decl}")
+        elif not any(r["name"] == col for r in c.execute("PRAGMA table_info(listings)").fetchall()):
+            c.execute(f"ALTER TABLE listings ADD COLUMN {col} {decl}")
 
 
 def watch_dict(row):

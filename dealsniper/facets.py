@@ -60,7 +60,7 @@ def infer_gender(l):
     """Best gender for a listing. Order: explicit wording in the title (any language) > the platform's own
     department/category field > URL path > women's-only garment words > platform default (Grailed is
     menswear-first) > 'unknown' (no signal at all)."""
-    g = text_gender(l.get("title"))
+    g = text_gender(l.get("title")) or text_gender(l.get("title_en"))
     if g:
         return g
     g = _structured(l.get("gender"))
@@ -71,7 +71,7 @@ def infer_gender(l):
         return "womens"
     if _URL_MEN.search(path):
         return "mens"
-    if _WOMEN_ITEMS.search(l.get("title") or ""):
+    if _WOMEN_ITEMS.search(l.get("title") or "") or _WOMEN_ITEMS.search(l.get("title_en") or ""):
         return "womens"
     if (l.get("platform") or "").lower() == "grailed":
         return "mens"
@@ -175,7 +175,8 @@ def size_tokens(text, field=False):
 
 def listing_sizes(l):
     """Tokens for a listing: the size field wins; the title is only a fallback."""
-    return size_tokens(l.get("size") or "", field=True) or size_tokens(l.get("title") or "")
+    return (size_tokens(l.get("size") or "", field=True) or size_tokens(l.get("title") or "")
+            or (size_tokens(l["title_en"]) if l.get("title_en") and l["title_en"] != l.get("title") else set()))
 
 
 def parse_wanted(wanted):
@@ -253,8 +254,8 @@ def active(f):
 
 
 def haystack(l):
-    """Lower-cased searchable text of a listing: title, brand, seller and marketplace."""
-    return " ".join(str(l.get(k) or "") for k in ("title", "brand", "seller", "platform")).lower()
+    """Lower-cased searchable text of a listing: original title, English title, brand, seller and marketplace."""
+    return " ".join(str(l.get(k) or "") for k in ("title", "title_en", "brand", "seller", "platform")).lower()
 
 
 def q_ok(text, q):

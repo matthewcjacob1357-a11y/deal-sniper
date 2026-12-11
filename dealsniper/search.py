@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, vision
+from . import db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -105,7 +105,7 @@ def resolve_query(upload=None, url=None):
 def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
-         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.condition, i.emb, i.phash, i.dhash, i.color "
+         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, i.emb, i.phash, i.dhash, i.color "
          "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ?")
     with db.conn() as c:
         rows = c.execute(q, (since,)).fetchall()
@@ -241,6 +241,8 @@ def select_lane(items, plan, quota, seen):
     if plan.get("category"):
         words += [taxonomy.CATEGORIES[plan["category"]][2]]
     lane = []
+    if (plan.get("facets") or {}).get("q") and any(translate.needs_translation(l.get("title")) for l in items):
+        translate.annotate(items, timeout=4)   # a keyword filter must see the English title of JP/KR listings (one batch)
     for l in items:
         if l["id"] in seen or not l.get("image") or live_noise(l):
             continue
@@ -373,7 +375,7 @@ def merge_results(indexed, live, k=30, strong=0.55, need_category=False, brand=N
     seen, out = set(), []
     terms = brand_terms(brand)
     keep = [r for r in indexed if r["sim"] >= strong and (not need_category or "category" in r.get("parts", {}))
-            and (not terms or any(t in taxonomy.norm(r.get("title") or "") for t in terms))]
+            and (not terms or any(t in taxonomy.norm(f"{r.get('title') or ''} {r.get('title_en') or ''}") for t in terms))]
     for r in sorted(live + keep, key=lambda r: -r["sim"]):
         keys = {r.get("url") or r.get("id"), ("t", (r.get("title") or "").strip().lower(), r.get("phash"))}
         if keys & seen:   # same listing, or the same photo + title relisted by one seller

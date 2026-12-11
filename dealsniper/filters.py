@@ -127,10 +127,11 @@ def classify(listing, watch):
         return False, "no price"
     if WANTED.search(title):
         return False, "wanted/ISO post"
-    if not matches_terms(title, watch.get("must_include")):
+    en = listing.get("title_en") or ""   # auto-translated title: a JP/KR listing can satisfy an English must_include
+    if not (matches_terms(title, watch.get("must_include")) or (en and matches_terms(f"{title} {en}", watch.get("must_include")))):
         return False, "not the item"
     for neg in _terms(watch.get("exclude")):
-        if neg in title.lower():
+        if neg in title.lower() or (en and neg in en.lower()):
             return False, f"excluded term '{neg}'"
     if is_fake(text):
         return False, "replica/fake wording"

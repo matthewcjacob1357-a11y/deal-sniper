@@ -52,3 +52,9 @@ Deal Sniper honours robots.txt, keeps a 3-second gap per host, uses an identifyi
 * **Saved** (`/saved`, ♡ on every card and row): bookmarks live in this browser's `localStorage` (`ds_saved`), no account and no server storage; the header badge shows the count; the page honours the Gallery/Table and Std/Large/XL settings.
 * ⤢ opens a quick-zoom photo modal (Esc / click outside closes; the card photo and title still open the listing); broken photos show a "Photo unavailable" tile; `/` focuses the search box; a back-to-top button appears on long pages.
 * Starter watches created before the multi-market seeds (Stone Island, Bottega Veneta) get their missing Yahoo! Auctions JP + Rakuma sources through a one-off, never-overwriting backfill (`seeds_v4_jp_sources`).
+
+## Auto-translation (JP/KR -> EN)
+`dealsniper/translate.py`: free Google web endpoints (batched, paced, 429 cool-down), glossary fallback, condition dictionary,
+in-memory LRU (2,000) + persistent `translations` table. Listings carry `title_en`; a boot-time background thread backfills old
+rows (batches of 20, paused during live searches). Settings -> "Auto-translate listings (EN)" (cookie `ds_translate`, `?tr=0|1`).
+`DS_TRANSLATE_REMOTE=0` disables the network; `DS_TRANSLATE_BACKFILL=0` disables the backfill thread.

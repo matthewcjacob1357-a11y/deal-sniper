@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, sorting, tagger, taxonomy, vision
+from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -69,6 +69,23 @@ def display_prefs():
     return (v if v in VIEWS else DEFAULT_VIEW), (i if i in IMG_SIZES else DEFAULT_IMG)
 
 
+def translate_pref():
+    """Auto-translate JP/KR titles to English: ?tr=0|1 override > ds_translate cookie > ON by default. Public, no login."""
+    v = str(request.args.get("tr") or request.cookies.get("ds_translate") or "1").strip().lower()
+    return v not in ("0", "off", "false", "no")
+
+
+@app.template_filter("dtitle")
+def dtitle(r):
+    """Listing title to show: the English translation when auto-translate is on (and one exists), else the original."""
+    return translate.display_title(r, translate_pref())
+
+
+@app.template_filter("translated")
+def translated(r):
+    return translate_pref() and translate.is_translated(r)
+
+
 @app.template_filter("hires")
 def hires(u):
     """Bigger variant of a listing photo for the gallery, only for CDNs where the larger size is verified to exist.
@@ -123,7 +140,7 @@ def ctx():
     def clear_all_href():
         return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
     ds_view, ds_img = display_prefs()
-    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
             "size_suggestions": facets.SIZE_SUGGESTIONS}
@@ -133,9 +150,12 @@ def ctx():
 def ldata(r):
     """JSON for a listing's data-l attribute (what the Saved list and the photo zoom read)."""
     p = r.get("price")
-    return json.dumps({"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
-                       "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
-                       "size": r.get("size") or "", "gender": r.get("gender") or ""}, ensure_ascii=False, separators=(",", ":"))
+    d = {"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
+         "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
+         "size": r.get("size") or "", "gender": r.get("gender") or ""}
+    if translate.is_translated(r):
+        d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
+    return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
 
 
 @app.template_filter("num")
@@ -500,6 +520,7 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
         out["results"] = indexed
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
+    translate.annotate(out["results"], timeout=4)   # the (<= 30) ranked results shown: one batched request, cache first
     out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
     token = search.save_search_ref(qf, img_url)
     out["prefill"] = search.watch_prefill(plan, product, token)
@@ -548,11 +569,12 @@ def _api_search(j, live):
         cands, info = search.live_candidates(qf, plan)
         res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
                                    brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
-    res = sorting.sort_search(facets.annotate(res), sort, sdir)
-    keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
+    translate.annotate(res, timeout=4)
+    res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
+    keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
             "gender", "size")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
-                    "sort": sort, "dir": sdir, "filters": _filters_json(f),
+                    "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
                     "count": len(res),
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
@@ -567,6 +589,9 @@ def settings():
         i = i if i in IMG_SIZES else DEFAULT_IMG
         flash("Display preferences saved.")
         resp = redirect(url_for("settings"))
+        if "auto_translate" in request.form:   # hidden 0 + checkbox 1: the last value wins; absent = leave unchanged
+            resp.set_cookie("ds_translate", "1" if request.form.getlist("auto_translate")[-1] == "1" else "0",
+                            max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
         resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
         resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
         return resp
@@ -598,18 +623,37 @@ def _filters_json(f):
             "min_price": f["min_price"], "max_price": f["max_price"]}
 
 
+def _json_titles(rows):
+    """JSON title fields: `title` = what the site shows (English when auto-translate is on and a translation exists),
+    `title_en` = the English title ('' if none), `title_original` = the marketplace's own title, `translated` = bool."""
+    on = translate_pref()
+    out = []
+    for r in rows:
+        d = {k: r.get(k) for k in r}
+        d["title_original"] = r.get("title") or ""
+        d["title_en"] = r.get("title_en") or ""
+        d["translated"] = translate.is_translated(r)
+        d["title"] = translate.display_title(r, on)
+        out.append(d)
+    return out
+
+
 @app.route("/feed.json")
 def feed():
     f = facets.parse_args(request.args)
     limit = min(100, request.args.get("limit", 50, type=int))
-    rows = scan.top_deals(request.args.get("watch", type=int), limit=400 if facets.active(f) else limit,
+    platform = request.args.get("platform") or None
+    rows = scan.top_deals(request.args.get("watch", type=int), limit=400 if (facets.active(f) or platform) else limit,
                           min_score=request.args.get("min_score", 0, type=float))
+    if platform:
+        rows = [r for r in rows if (r.get("platform") or "").lower() == platform.lower().replace("+", " ")]
     rows = facets.apply(rows, f)[:limit]
     sort, sdir = sorting.parse(request.args)
     rows = sorting.sort_rows(rows, sort, sdir)
-    keep = ("watch", "platform", "title", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
+    rows = _json_titles(rows)
+    keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
             "first_seen", "score", "math", "verdict", "auth_score", "reasons")
-    return jsonify({"generated": time.time(), "sort": sort, "dir": sdir,
+    return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f),
                     "deals": [{k: r.get(k) for k in keep} for r in rows]})
 
@@ -653,7 +697,8 @@ def healthz():
     return jsonify({"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
                     "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
                     "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
-                    "listings": n, "scanning": sorted(_running), "search_active": memory.search_active()}), (200 if dbok else 503)
+                    "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
+                    "translate": translate.stats()}), (200 if dbok else 503)
 
 
 def _inline_poller():
@@ -688,6 +733,16 @@ def _mem_sampler():
 
 
 threading.Thread(target=_mem_sampler, daemon=True).start()
+
+
+def _translate_paused():
+    """The backfill stands down while a visitor search / scan photo analysis is running or just finished."""
+    return memory.settling() or search.live_busy()
+
+
+if os.environ.get("DS_TRANSLATE_BACKFILL", "1") == "1" and translate.REMOTE:
+    threading.Thread(target=translate.backfill_loop, kwargs={"should_pause": _translate_paused},
+                     daemon=True, name="translate-backfill").start()
 
 if os.environ.get("DS_INLINE_POLLER") == "1":
     threading.Thread(target=_inline_poller, daemon=True).start()

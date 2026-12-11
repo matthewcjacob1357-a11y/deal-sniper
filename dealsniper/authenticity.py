@@ -133,7 +133,7 @@ def s2_qc(l):
 def s3_price(l, stats, retail, lower_tail_cluster):
     out = []
     newish = l.get("condition") in NEWISH
-    flawed = l.get("condition") in ("Flawed", "Used (fair)", "Used - fair", "Worn")
+    flawed = l.get("condition") in ("Flawed", "Used (fair)", "Used - fair", "Worn", "Fair", "Poor")
     if retail and newish and l["price"] <= 0.40 * retail:
         like = l.get("condition") == "Like new"
         out.append(_r("S3", f"'{'Like new' if like else 'New'}' at {int(100*l['price']/retail)}% of retail",

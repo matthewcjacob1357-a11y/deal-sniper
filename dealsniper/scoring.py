@@ -23,7 +23,7 @@ FEES = {
 PLATFORM_TRUST = {"Grailed": 0.95, "Reverb": 0.95, "eBay": 0.95, "Poshmark": 0.9, "Craigslist": 0.8}
 COND_FACTOR = {"New": 1.0, "New with tags": 1.0, "New (boutique)": 0.9, "Like new": 1.0,
                "Gently used": 0.97, "Used - good": 0.95, "Used": 0.93, "Used (fair)": 0.85,
-               "Used - fair": 0.85, "Worn": 0.85, "Flawed": 0.7, "Not specified": 0.9}
+               "Used - fair": 0.85, "Worn": 0.85, "Good": 0.95, "Fair": 0.85, "Poor": 0.7, "Flawed": 0.7, "Not specified": 0.9}
 PLATFORM_TRUST["Yahoo JP"] = 0.85   # no platform authentication; via a proxy
 PLATFORM_TRUST.update({
     "2nd Street USA": 0.95,   # store-graded and authenticated in-house (Japanese chain)

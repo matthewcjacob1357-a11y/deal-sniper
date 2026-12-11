@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, authenticity, db, facets, filters, images, memory, scoring, vision
+from . import alerts, authenticity, db, facets, filters, images, memory, scoring, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -11,7 +11,7 @@ MAX_NEW_IMAGES = int(os.environ.get("DS_MAX_NEW_IMAGES", "40"))   # per scan; th
 
 
 def norm_title(t):
-    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+    return re.sub(r"[\W_]+", " ", (t or "").lower()).strip()   # unicode-aware: two different JP/KR titles are not "the same title"
 
 
 def dedupe(listings):
@@ -61,6 +61,20 @@ def photo_history(exclude_ids, days=60):
     return [r for r in rows if r["listing_id"] not in exclude_ids]
 
 
+def translate_listings(listings, timeout=20):
+    """Set l['title_en'] once per scan: English titles map to themselves, JP/KR ones get one batched translation
+    (memory + DB cache first, so a re-scan costs nothing). '' = not translated yet (the boot backfill retries).
+    Raw JP/KR condition labels are mapped by dictionary to the app's English labels."""
+    foreign = [l["title"] for l in listings if translate.needs_translation(l.get("title"))]
+    tr = translate.translate_batch(foreign, timeout=timeout) if foreign else translate.Translations()
+    for l in listings:
+        t = l.get("title") or ""
+        l["title_en"] = tr.get(t, "") if t in tr and t not in tr.fallback else ("" if translate.needs_translation(t) else t)
+        if l.get("condition") and translate.needs_translation(l["condition"]):
+            l["condition"] = translate.translate_condition(l["condition"], "Not specified")
+    return tr
+
+
 STAGE = {"s": "idle"}
 
 
@@ -107,6 +121,12 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         _mem(watch, f"fetched {len(listings)}")
     else:
         listings, status = dedupe(listings), {"fixture": f"ok ({len(listings)})"}
+    try:
+        translate_listings(listings)
+    except Exception as e:   # translation is a nicety; a scan never fails because of it
+        log.warning("scan %s: translation skipped (%s)", watch.get("id"), e)
+        for l in listings:
+            l.setdefault("title_en", "" if translate.needs_translation(l.get("title")) else l.get("title") or "")
     for l in listings:
         l["condition"] = filters.parse_condition(l["title"], l.get("condition"))
         ok, reason = filters.classify(l, watch)
@@ -147,18 +167,20 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                           (l["feat"]["phash"], l["platform"], l.get("seller") or "", l["id"], l["image"], now))
             p = prev.get(l["id"])
             c.execute("""INSERT INTO listings(watch_id,id,platform,title,price,shipping,condition,size,comp,url,image,
-                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender,title_en)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(watch_id,id) DO UPDATE SET price=excluded.price, shipping=excluded.shipping,
                        title=excluded.title, condition=excluded.condition, image=excluded.image,
                        last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
                        last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
-                       reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp, gender=excluded.gender, size=excluded.size""",
+                       reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp, gender=excluded.gender, size=excluded.size,
+                       title_en=CASE WHEN excluded.title_en<>'' THEN excluded.title_en
+                       WHEN listings.title=excluded.title THEN listings.title_en ELSE '' END""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
                        l["condition"], l.get("size") or "", int(is_comp), l["url"],
                        l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
                        reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
-                       v["ref_sim"], facets.infer_gender(l)))
+                       v["ref_sim"], facets.infer_gender(l), l.get("title_en") or ""))
             l["_ok"], l["_comp"] = ok, is_comp
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))
