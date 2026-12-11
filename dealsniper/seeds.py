@@ -1,6 +1,7 @@
 """Starter fashion watches (designer + streetwear). Edit or delete them in the UI.
-Each watch: Grailed designer/category pages + Poshmark brand search build the US
-comp pool; Yahoo! Auctions Japan buy-now items are scored against it as imports."""
+Each watch: Grailed designer/category pages + Poshmark brand search (+ 2nd Street USA)
+build the US comp pool; Yahoo! Auctions Japan / Rakuma (JP), Bunjang Global (KR) and VSP
+Consignment (CA) items are scored against it as imports with landed cost."""
 SEEDS = [
     {"name": "Maison Margiela GAT (Replica sneakers)", "niche": "footwear", "query": "gat",
      "must_include": "gat|german army|ジャーマン", "exclude": "mm6, エムエムシックス, bw sport, bundeswehr, vintage german army", "resell_platform": "grailed", "retail": 595,
@@ -76,6 +77,62 @@ SEEDS = [
                  "poshmark": {"brand": "Yohji_Yamamoto", "query": "coat"},
                  "yahoojp": {"query": "ヨウジヤマモト プールオム コート"}}},
 ]
+# v3 (2026-12-11): new marketplaces. Search-based sources get a `brand` regex (title must
+# name the brand in English, Japanese or Korean) because, unlike Grailed/Poshmark brand
+# pages, keyword search returns other brands too. `must` = extra must_include terms so
+# Korean/Japanese titles can pass the item filter.
+_B = {"margiela": "margiela|マルジェラ|마르지엘라", "rick": "rick ?owens|drkshdw|リック ?オウエンス|릭 ?오웬스",
+      "arc": "arc'?teryx|アークテリクス|아크테릭스", "stone": "stone ?island|ストーンアイランド|스톤 ?아일랜드",
+      "bottega": "bottega|ボッテガ|보테가", "prada": "prada|プラダ|프라다", "acne": "acne|アクネ|아크네",
+      "stussy": "st[uü]ssy|ステューシー|스투시", "mihara": "mihara|ミハラ|미하라", "carhartt": "carhartt|カーハート|칼하트",
+      "yohji": "yohji|ヨウジ|요지"}
+
+
+def _v3(brand, en, kr, must, vsp=False, rakuma=None):
+    src = {"secondstreet": {"query": en, "brand": _B[brand]},
+           "bunjang": {"query": kr, "brand": _B[brand]}}
+    if rakuma is not False:
+        src["rakuma"] = {"query": rakuma, "brand": _B[brand]}
+    if vsp:
+        src["vsp"] = {"query": en, "brand": _B[brand]}
+    return {"sources": src, "must": must}
+
+
+MARKETPLACES_V3 = {
+    "Maison Margiela GAT (Replica sneakers)": _v3("margiela", "margiela sneakers", "마르지엘라 독일군", "독일군"),
+    "Rick Owens Geobasket": _v3("rick", "rick owens sneakers", "릭오웬스 지오바스켓", "지오바스켓"),
+    "Arc'teryx Alpha SV jacket": _v3("arc", "arcteryx jacket", "아크테릭스 알파sv", "알파sv|알파 sv"),
+    "Rick Owens DRKSHDW Ramones": _v3("rick", "rick owens drkshdw sneakers", "릭오웬스 라몬즈", "라몬즈|라몬"),
+    "Stone Island Shadow Project / Ghost": _v3("stone", "stone island jacket", "스톤아일랜드 쉐도우", "쉐도우|섀도우|고스트"),
+    "Bottega Veneta coats": _v3("bottega", "bottega veneta coat", "보테가베네타 코트", "コート|ジャケット|코트|자켓|재킷", vsp=True),
+    "Prada America's Cup sneakers": _v3("prada", "prada sneakers", "프라다 아메리카컵", "아메리카"),
+    "Acne Studios leather jackets": _v3("acne", "acne studios leather jacket", "아크네 레더자켓", "레더|가죽", vsp=True),
+    "Stüssy hoodies": _v3("stussy", "stussy hoodie", "스투시 후드", "후드|후디", vsp=True),
+    "Maison Mihara Yasuhiro sneakers": _v3("mihara", "mihara yasuhiro", "미하라야스히로 스니커즈", "스니커즈|피터슨|블레이키|운동화"),
+    "Carhartt WIP Detroit jacket": _v3("carhartt", "carhartt detroit jacket", "칼하트 디트로이트", "디트로이트"),
+    "Yohji Yamamoto Pour Homme coats & jackets": _v3("yohji", "yohji yamamoto coat", "요지야마모토 코트", "코트|자켓|재킷|블레이저", vsp=True),
+}
+
+
+def _merge_v3(w, add):
+    """New sources (never overwrites one already configured) + extra must_include terms."""
+    src = dict(w.get("sources") or {})
+    for k, v in add["sources"].items():
+        if k == "rakuma" and not v.get("query"):
+            yj = (src.get("yahoojp") or {}).get("query")
+            if not yj:
+                continue
+            v = {**v, "query": yj}
+        src.setdefault(k, v)
+    terms = [t for t in (w.get("must_include") or "").split("|") if t]
+    terms += [t for t in add["must"].split("|") if t and t not in terms]
+    return src, "|".join(terms)
+
+
+for _s in SEEDS:
+    if _s["name"] in MARKETPLACES_V3:
+        _s["sources"], _s["must_include"] = _merge_v3(_s, MARKETPLACES_V3[_s["name"]])
+
 # Starter watches that were paused in v1 and are switched on once by the v2 migration.
 ENABLE_V2 = ["Rick Owens DRKSHDW Ramones", "Stone Island Shadow Project / Ghost", "Bottega Veneta coats"]
 
@@ -101,4 +158,11 @@ def seed(db):
             for name in ENABLE_V2:
                 c.execute("UPDATE watches SET enabled=1 WHERE name=?", (name,))
         db.set_setting("seeds_v2_enabled", "1")
+    if db.get_setting("seeds_v3_marketplaces") != "1":
+        for w in db.get_watches():
+            add = MARKETPLACES_V3.get(w["name"])
+            if add:
+                src, must = _merge_v3(w, add)
+                db.save_watch({"sources": src, "must_include": must[:200]}, w["id"])
+        db.set_setting("seeds_v3_marketplaces", "1")
     return added

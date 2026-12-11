@@ -4,7 +4,8 @@ Two layers:
 * indexed: every listing the watches have analysed in the last 30 days (instant);
 * live marketplace search (any clothing item): the photo is zero-shot tagged with
   precomputed CLIP text embeddings (tagger), an optional brand/keyword hint overrides the
-  tags, and Grailed / Poshmark / Yahoo! Auctions Japan are queried politely in parallel.
+  tags, and Grailed / Poshmark / Yahoo! Auctions Japan / 2nd Street USA / Rakuma / Bunjang
+  Global / VSP are queried politely in parallel.
   At most LIVE_MAX thumbnails are fetched and embedded, then everything is reranked by
   visual similarity (+ a small category-agreement bonus) within a hard time budget."""
 import json, re, secrets, threading, time
@@ -124,6 +125,14 @@ def indexed_candidates(days=30, include_quarantined=False):
 
 
 # ------------------------------------------------------------------ live marketplace search
+def brand_regex(info):
+    """Regex naming a resolved brand in English (name + aliases) or Japanese, for keyword-search sources."""
+    if not info or not info.get("brand"):
+        return ""
+    names = [info["brand"]] + list(taxonomy.BRANDS.get(info["brand"], ([],))[0]) + [info.get("jp") or ""]
+    return "|".join(dict.fromkeys(re.escape(n.lower()).replace(r"\ ", " ?") for n in names if n))
+
+
 def plan_live(tags=None, hint="", product=None):
     """Decide what to search for. Text (hint / product page) beats the photo tags.
     Returns {brand, brand_info, brand_source, category, color, keywords, queries, detected, suggest}."""
@@ -174,6 +183,16 @@ def plan_live(tags=None, hint="", product=None):
         queries["poshmark"] = {"category": cdef[4], "query": " ".join(x for x in (col_en, keywords) if x)}
     if q_jp:
         queries["yahoojp"] = {"query": q_jp}
+    # v3 marketplaces: 2nd Street USA (US) and Bunjang Global (KR) take English queries,
+    # Rakuma (JP) the Japanese one, VSP (CA luxury consignment) only when a brand is known.
+    brx = brand_regex(info)
+    if q_en:
+        queries["secondstreet"] = {"query": q_en, **({"brand": brx} if brx else {})}
+        queries["bunjang"] = {"query": q_en}     # Korean titles: rely on Bunjang's own matching + visual rerank
+    if q_jp:
+        queries["rakuma"] = {"query": q_jp, **({"brand": brx} if brx else {})}
+    if info and info.get("known"):
+        queries["vsp"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
     suspect = None
     if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
@@ -186,7 +205,8 @@ def plan_live(tags=None, hint="", product=None):
             "niche": cdef[5] if cdef else "other"}
 
 
-_SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp"}
+_SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp"}
 
 
 def _run_source(name, params):
@@ -277,7 +297,8 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
     t0 = time.time()
     deadline = t0 + budget
     queries = plan.get("queries") or {}
-    quota = max(4, min(LIVE_PER_SOURCE, limit // max(1, len(queries))))
+    # the thumbnail budget (= RAM/latency) stays `limit` however many sources run
+    quota = max(3, min(LIVE_PER_SOURCE, limit // max(1, len(queries))))
     src = {_pool.submit(run, n, p): n for n, p in queries.items()}
     imgs, status, seen, fetched = {}, {}, set(), 0
     try:

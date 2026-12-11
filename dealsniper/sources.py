@@ -239,6 +239,214 @@ def yahoojp(params, query, timeout=25):
     return parse_yahoojp(get(url, timeout=timeout).decode("utf-8", "ignore"), jpy_usd())
 
 
+# ---------------------------------------------------------------- shared FX for imports
+_FX = {}
+_FX_FALLBACK = {"JPY": 0.0064, "KRW": 0.00068, "CAD": 0.71, "GBP": 1.27, "EUR": 1.08}
+
+
+def fx_usd(cur):
+    """USD per 1 unit of `cur` (frankfurter.app / ECB, cached a day; env DS_<CUR>_USD overrides)."""
+    cur = (cur or "USD").upper()
+    if cur == "USD":
+        return 1.0
+    env = os.environ.get(f"DS_{cur}_USD")
+    if env:
+        return float(env)
+    hit = _FX.get(cur)
+    if hit and time.time() - hit[1] < 86400:
+        return hit[0]
+    try:
+        j = json.loads(get(f"https://api.frankfurter.app/latest?from={cur}&to=USD", check_robots=False, ttl=86400))
+        rate = float(j["rates"]["USD"])
+    except Exception:
+        rate = (hit or (_FX_FALLBACK.get(cur, 0),))[0]
+    _FX[cur] = (rate, time.time())
+    return rate
+
+
+def brand_filter(items, params):
+    """Keyword-search sources return other brands too; params['brand'] (regex, any script)
+    keeps only listings that name the brand in the title/extra."""
+    pat = (params or {}).get("brand")
+    if not pat:
+        return items
+    rx = re.compile(pat, re.I)
+    return [l for l in items if rx.search(f"{l.get('title') or ''} {l.get('extra') or ''}")]
+
+
+# ---------------------------------------------------------------- Shopify storefront search (2nd STREET USA, VSP)
+# Public /search?q=&type=product pages (robots-allowed on both stores). Every Shopify page
+# carries `var meta = {"products": [...]}` (id, vendor, type, handle, price in cents of the
+# active currency); the photo is the first <img> after the product's link in the grid.
+_SHOP_IMG = re.compile(r'<img[^>]+?src="([^"\s]+)"[^>]*?alt="([^"]*)"|<img[^>]+?alt="([^"]*)"[^>]*?src="([^"\s]+)"', re.S)
+
+
+def _shopify_img(html, handle, words):
+    i = html.find("/products/" + handle)
+    if i < 0:
+        return ""
+    m = _SHOP_IMG.search(html, i, i + 6000)
+    if not m:
+        return ""
+    src, alt = htmlmod.unescape(m.group(1) or m.group(4)), htmlmod.unescape(m.group(2) or m.group(3) or "").lower()
+    if "/cdn/shop/" not in src or not any(w in alt for w in words if len(w) > 2):
+        return ""   # a logo / banner / another product's photo: better no photo than a wrong one
+    src = "https:" + src if src.startswith("//") else src
+    p = urllib.parse.urlsplit(src.split("#")[0])
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(p.query) if k not in ("crop", "height", "width")]
+    return urllib.parse.urlunsplit(p._replace(query=urllib.parse.urlencode(q + [("width", "400")])))
+
+
+def parse_shopify_search(html, base, platform, prefix, rate=None):
+    """rate: USD per unit of the page's active currency (None = read Shopify.currency, USD -> 1)."""
+    m = re.search(r"var meta = (\{.*?\});\s*\n", html)
+    if not m:
+        return []
+    try:
+        prods = json.loads(m.group(1)).get("products") or []
+    except ValueError:
+        return []
+    cur = (re.search(r'Shopify\.currency\s*=\s*\{"active":"(\w+)"', html) or [None, "USD"])[1]
+    if rate is None:
+        rate = 1.0 if cur == "USD" else fx_usd(cur)
+    out = []
+    for p in prods:
+        v = (p.get("variants") or [{}])[0]
+        if not p.get("handle") or not v.get("price"):
+            continue
+        name = (v.get("name") or "").strip()
+        vendor = (p.get("vendor") or "").strip()
+        title = name if name.lower().startswith(vendor.lower()) else f"{vendor} {name}".strip()
+        words = re.findall(r"[a-z0-9]+", f"{vendor} {name}".lower())
+        out.append({
+            "platform": platform, "id": f"{prefix}-{p.get('id')}", "title": title,
+            "price": round(v["price"] / 100 * rate, 2), "shipping": None, "currency": "USD",
+            "condition": "Used", "url": f"{base}/products/{p['handle']}",
+            "image": _shopify_img(html, p["handle"], words), "seller": platform, "location": "",
+            "listed_at": "", "size": "", "extra": (p.get("type") or "")[:120],
+        })
+    return out
+
+
+def parse_2ndstreet(html):
+    """Titles look like 'Rick Owens/Cargo Pants/46/Cotton/GRY/Mastodon' (brand/type/size/material/colour/notes)."""
+    out = parse_shopify_search(html, "https://ec.2ndstreetusa.com", "2nd Street USA", "2nd")
+    for l in out:
+        parts = [x.strip() for x in l["title"].split("/")]
+        if len(parts) >= 3:
+            l["size"] = parts[2] if len(parts[2]) <= 12 else ""
+            l["title"] = " ".join(x for x in parts if x)
+        l["location"] = "US"
+        l["seller"] = "2nd STREET USA"
+    return out
+
+
+def secondstreet(params, query, timeout=25):
+    """2nd STREET USA (Japanese chain's US stores; graded, authenticated used designer)."""
+    q = {"q": params.get("query") or query, "type": "product", "sort_by": "created-descending"}
+    return brand_filter(parse_2ndstreet(get("https://ec.2ndstreetusa.com/search?" + urllib.parse.urlencode(q),
+                               timeout=timeout, ttl=600).decode("utf-8", "ignore")), params)
+
+
+def parse_vsp(html, rate=None):
+    out = parse_shopify_search(html, "https://www.vspconsignment.com", "VSP", "vsp", rate)
+    for l in out:
+        l.update(location="Canada", seller="VSP Consignment", comp=False, landed="ca", **{"import": True})
+    return out
+
+
+def vsp(params, query, timeout=25):
+    """VSP Consignment (Calgary; authenticated luxury/designer consignment; ships to the US)."""
+    q = {"q": params.get("query") or query, "type": "product", "sort_by": "created-descending"}
+    return brand_filter(parse_vsp(get("https://www.vspconsignment.com/search?" + urllib.parse.urlencode(q),
+                         timeout=timeout, ttl=600).decode("utf-8", "ignore")), params)
+
+
+# ---------------------------------------------------------------- Rakuma (Rakuten flea market, fril.jp)
+# /s?query= is robots-allowed (sort/status/price filters are not, so we use the default
+# order). Server-rendered item boxes; JPY -> USD, landed cost like Yahoo JP (proxy).
+_RK_BOX = re.compile(r'<div class="item-box">(.*?)(?=<div class="item-box">|$)', re.S)
+
+
+def parse_rakuma(html, rate):
+    out = []
+    for m in _RK_BOX.finditer(html):
+        b = m.group(1)
+        url = re.search(r'href="(https://item\.fril\.jp/[0-9a-f]+)"', b)
+        name = re.search(r'class="link_search_title"[^>]*>\s*<span>(.*?)</span>', b, re.S)
+        yen = re.search(r'<span data-content="JPY">[^<]*</span><span data-content="(\d+)">', b)
+        if not (url and name and yen) or re.search(r"(?i)sold|売り切れ|売切", (re.search(
+                r'item-box__icon-section">(.*?)</div>', b, re.S) or [None, ""])[1]):
+            continue
+        img = re.search(r'data-original="(https://img\.fril\.jp/[^"]+)"', b) or re.search(r'<img src="(https://img\.fril\.jp/[^"]+)"', b)
+        ids = re.search(r'data-rat-itemid="(\d+)/(\d+)"', b)
+        brand = re.search(r'class="brand-name"[^>]*>(.*?)</a>', b, re.S)
+        y = int(yen.group(1))
+        out.append({
+            "platform": "Rakuma", "id": "rk-" + (ids.group(2) if ids else url.group(1).rsplit("/", 1)[-1]),
+            "title": htmlmod.unescape(name.group(1).strip()),
+            "price": round(y * rate, 2), "shipping": 0.0, "currency": "USD",   # Rakuma prices include JP shipping
+            "condition": "Not specified", "url": url.group(1), "image": img.group(1) if img else "",
+            "seller": ids.group(1) if ids else "", "location": "Japan", "listed_at": "", "size": "",
+            "extra": f"JPY {y:,}" + (f" · {htmlmod.unescape(brand.group(1).strip())}" if brand else ""),
+            "comp": False, "import": True, "landed": "jp",
+        })
+    return out
+
+
+def rakuma(params, query, timeout=25):
+    q = params.get("query") or query
+    return brand_filter(parse_rakuma(get("https://fril.jp/s?" + urllib.parse.urlencode({"query": q}),
+                            timeout=timeout, ttl=600).decode("utf-8", "ignore"), fx_usd("JPY")), params)
+
+
+# ---------------------------------------------------------------- Bunjang Global (Korea)
+# globalbunjang.com is Bunjang's official worldwide storefront (USD prices, ships abroad).
+# /search is robots-allowed (/api/ is not); results ship as a schema.org ItemList in JSON-LD.
+def parse_bunjang(html):
+    out = []
+    for m in re.finditer(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S):
+        try:
+            d = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("@type") != "SearchResultsPage":
+            continue
+        for el in ((d.get("mainEntity") or {}).get("itemListElement") or []):
+            it = el.get("item") or {}
+            off = it.get("offers") or {}
+            if "InStock" not in (off.get("availability") or "InStock"):
+                continue
+            try:
+                price = float(off.get("price") or 0)
+            except ValueError:
+                continue
+            cur = (off.get("priceCurrency") or "USD").upper()
+            if cur != "USD":
+                price *= fx_usd(cur)
+            url = it.get("url") or ""
+            pid = url.rstrip("/").rsplit("/", 1)[-1]
+            if not (pid and price > 0):
+                continue
+            img = it.get("image") or ""
+            if isinstance(img, list):
+                img = img[0] if img else ""
+            out.append({
+                "platform": "Bunjang", "id": f"bj-{pid}", "title": htmlmod.unescape(it.get("name") or ""),
+                "price": round(price, 2), "shipping": None, "currency": "USD", "condition": "Not specified",
+                "url": url, "image": img.replace("_w840.", "_w360.") if img else "", "seller": "",
+                "location": "Korea", "listed_at": "", "size": "", "extra": "",
+                "comp": False, "import": True, "landed": "kr",
+            })
+    return out
+
+
+def bunjang(params, query, timeout=25):
+    q = params.get("query") or query
+    return brand_filter(parse_bunjang(get("https://globalbunjang.com/search?" + urllib.parse.urlencode({"q": q}),
+                             timeout=timeout, ttl=600).decode("utf-8", "ignore")), params)
+
+
 # ---------------------------------------------------------------- eBay (official Browse API)
 # Search pages (/sch, /*_kw) are disallowed by robots.txt and the old RSS feed
 # returns 403, so eBay only turns on when free Browse API keys are present.
@@ -297,14 +505,28 @@ def ebay(params, query):
 
 # ---------------------------------------------------------------- registry
 SOURCES = {"grailed": grailed, "poshmark": poshmark, "yahoojp": yahoojp, "ebay": ebay,
+           "secondstreet": secondstreet, "rakuma": rakuma, "bunjang": bunjang, "vsp": vsp,
            # not used by the fashion watches, kept for later:
            "craigslist": craigslist, "reverb": reverb}
+
+# Sources a watch may use (form validation) and their display names / regions.
+FASHION_SOURCES = ("grailed", "poshmark", "yahoojp", "ebay", "secondstreet", "rakuma", "bunjang", "vsp")
+LABELS = {"grailed": "Grailed", "poshmark": "Poshmark", "yahoojp": "Yahoo! Auctions JP", "ebay": "eBay",
+          "secondstreet": "2nd Street USA", "rakuma": "Rakuma (JP)", "bunjang": "Bunjang Global (KR)",
+          "vsp": "VSP Consignment (CA)", "yahoojp_brand": "Yahoo JP (brand guess)"}
+# platform name stored on a listing -> region tag shown as a badge
+REGION = {"Grailed": "US", "Poshmark": "US", "eBay": "US", "2nd Street USA": "US", "Yahoo JP": "JP",
+          "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA"}
 
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
     "yahoojp": ("live", "Yahoo! Auctions Japan search (robots-allowed), buy-now items only; JPY->USD; scored with landed cost, kept out of the US comp pool."),
     "grailed": ("live", "Designer, designer/category and /categories pages (robots-allowed). /search and /sold are disallowed."),
     "poshmark": ("live", "Brand and category pages with ?query= (robots-allowed), gzip required (uncompressed pages time out). /search is disallowed."),
+    "secondstreet": ("live", "2nd STREET USA Shopify store search (/search is robots-allowed): graded, authenticated used designer from the Japanese chain's US stores; USD; US comp."),
+    "rakuma": ("live", "Rakuma (Rakuten flea market) /s?query= pages (robots-allowed; sort/status filters are disallowed so default order); JPY->USD; landed cost via a JP proxy; not a US comp."),
+    "bunjang": ("live", "Bunjang Global (Korea's biggest resale app, official worldwide storefront) /search JSON-LD (robots-allowed, /api/ is not); USD; landed cost KR->US; not a US comp."),
+    "vsp": ("live", "VSP Consignment (Calgary) Shopify search (robots-allowed), authenticated luxury consignment; USD presentment prices; landed cost CA->US; not a US comp."),
     "craigslist": ("live", "Search pages' static result list, any metro, any category (e.g. pta = auto parts)."),
     "reverb": ("live", "Public listings API, no key needed. Best for audio/music electronics."),
     "ebay": ("pending", "Official Browse API; turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),
@@ -318,4 +540,12 @@ STATUS = {
     "mercari": ("blocked", "Search returns HTTP 403."),
     "swappa": ("blocked", "Search returns HTTP 403."),
     "offerup": ("blocked", "/search is robots-disallowed."),
+    "2ndstreet_jp": ("blocked", "2ndstreet.jp returns HTTP 403 (robots.txt too)."),
+    "ragtag": ("blocked", "Search returns HTTP 403."),
+    "paypay_flea": ("blocked", "PayPay Flea Market results render client-side (no listings in the HTML)."),
+    "thredup": ("blocked", "Cloudflare challenge on search."),
+    "luxury_garage_sale": ("blocked", "HTTP 403 (robots.txt too)."),
+    "shopgoodwill": ("blocked", "Listing pages are robots-disallowed; the search API is an undocumented app backend."),
+    "kindal": ("candidate", "Kindal (JP) Shopify works (brand collections /products.json) but prices are retail-shop level; next in line."),
+    "trefac": ("candidate", "TreFac Style (JP) search HTML works; next in line."),
 }

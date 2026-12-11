@@ -7,8 +7,8 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, tagger, vision
-from dealsniper.sources import STATUS, ebay_enabled
+from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, tagger, taxonomy, vision
+from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("DS_SECRET_KEY") or secrets.token_hex(16)
@@ -57,7 +57,7 @@ def ctx():
     def sort_header(key, label=None):
         return sorting.header(key, *sorting.parse(request.args), request.path, request.args, label)
     return {"is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
-            "sort_columns": sorting.COLUMNS}
+            "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION}
 
 
 @app.template_filter("money")
@@ -132,6 +132,10 @@ def index():
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
+    platforms = sorted({d["platform"] for d in deals})
+    platform = request.args.get("platform")
+    if platform:
+        deals = [d for d in deals if d["platform"] == platform]
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
@@ -140,6 +144,7 @@ def index():
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
         f = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
     return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
+                           platforms=platforms, platform=platform,
                            running=_running, nq=q, nf=f)
 
 
@@ -175,7 +180,7 @@ def _form_to_watch(f):
             return None
     try:
         sources = json.loads(f.get("sources") or "{}")
-        assert isinstance(sources, dict) and set(sources) <= {"grailed", "poshmark", "yahoojp", "ebay"}
+        assert isinstance(sources, dict) and set(sources) <= set(FASHION_SOURCES)
     except Exception:
         sources = None
     return {"name": (f.get("name", "").strip() or "Untitled")[:80], "niche": f.get("niche"),
@@ -202,6 +207,20 @@ def _sources_from_simple(f):
         src["poshmark"] = {"brand": f["poshmark_brand"].strip().replace(" ", "_")[:60], "query": f.get("query", "").strip()}
     if f.get("yahoojp_query"):
         src["yahoojp"] = {"query": f["yahoojp_query"].strip()}
+    # v3 marketplaces ride along automatically: English brand + keywords for 2nd Street USA,
+    # Bunjang Global and VSP, the Japanese keywords for Rakuma; all brand-filtered.
+    brand = (f.get("poshmark_brand") or "").replace("_", " ").strip() or \
+        (src.get("grailed", {}).get("paths") or [""])[0].split("/")[0].replace("-", " ")
+    info = taxonomy.resolve_brand(brand) if brand else None
+    brx = search.brand_regex(info) if info else ""
+    en = " ".join(x for x in ((info or {}).get("brand") or brand, f.get("query", "").strip()) if x).strip()[:80]
+    if en and brx:
+        src["secondstreet"] = {"query": en, "brand": brx}
+        src["bunjang"] = {"query": en}
+        if info.get("known"):
+            src["vsp"] = {"query": en, "brand": brx}
+    if src.get("yahoojp"):
+        src["rakuma"] = {"query": src["yahoojp"]["query"], **({"brand": brx} if brx else {})}
     return src
 
 
@@ -251,7 +270,7 @@ def edit_watch(wid):
     if request.method == "POST":
         d = _form_to_watch(request.form)
         if d["sources"] is None:
-            flash("Sources must be valid JSON with grailed/poshmark/yahoojp/ebay keys")
+            flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
             return render_template("edit.html", w={**w, **request.form}, fees=scoring.FEES, new=False)
         db.save_watch(d, wid)
         return redirect(url_for("watch", wid=wid))

@@ -25,6 +25,35 @@ COND_FACTOR = {"New": 1.0, "New with tags": 1.0, "New (boutique)": 0.9, "Like ne
                "Gently used": 0.97, "Used - good": 0.95, "Used": 0.93, "Used (fair)": 0.85,
                "Used - fair": 0.85, "Worn": 0.85, "Flawed": 0.7, "Not specified": 0.9}
 PLATFORM_TRUST["Yahoo JP"] = 0.85   # no platform authentication; via a proxy
+PLATFORM_TRUST.update({
+    "2nd Street USA": 0.95,   # store-graded and authenticated in-house (Japanese chain)
+    "VSP": 0.95,              # authenticated luxury consignment
+    "Rakuma": 0.82,           # peer-to-peer flea market, no authentication; via a proxy
+    "Bunjang": 0.8,           # peer-to-peer; Bunjang Global inspects some categories only
+})
+
+# Landed-cost profiles for imports (all USD). `pct` = proxy/payment fee on the item price,
+# `ship` = typical international shipping for one garment/pair, duty = watch.import_duty (US duty
+# on apparel/footwear is ~10-20% and the de-minimis exemption no longer applies).
+#   jp: Buyee/ZenMarket-style proxy (service fee + 3.5% payment) + EMS/air; watch.import_ship overrides ship
+#   kr: Bunjang Global checkout (no proxy, intl shipping ~$25-35 billed at checkout)
+#   ca: VSP Consignment ships cross-border (~$25) and US duty may apply (non-USMCA-origin goods)
+LANDED = {"jp": {"fixed": 5.0, "pct": 0.035, "ship": 35.0, "label": "JP proxy + EMS + duty"},
+          "kr": {"fixed": 0.0, "pct": 0.0, "ship": 30.0, "label": "KR intl shipping + duty"},
+          "ca": {"fixed": 0.0, "pct": 0.0, "ship": 25.0, "label": "CA->US shipping + duty"}}
+
+
+def landed_cost(listing, watch):
+    """Extra cost to get an import to a US door (0 for domestic listings)."""
+    if not listing.get("import"):
+        return 0.0
+    prof = LANDED.get(listing.get("landed") or "jp", LANDED["jp"])
+    ship = prof["ship"]
+    if (listing.get("landed") or "jp") == "jp" and watch.get("import_ship"):
+        ship = float(watch["import_ship"])
+    duty = float(watch.get("import_duty") if watch.get("import_duty") is not None else 0.15)
+    p = float(listing["price"])
+    return round(prof["fixed"] + prof["pct"] * p + ship + duty * p, 2)
 
 
 def fee_for(platform, sale_price):
@@ -106,12 +135,8 @@ def score(listing, base, watch, market_override=None):
     ship_in = float(ship_in) if ship_in is not None else float(watch.get("default_ship_in") or 15)
     ship_out = float(watch.get("ship_out") or 15) if sell_on != "local" else 0.0
     cost = listing["price"] + ship_in
-    landed = 0.0
-    if listing.get("import"):
-        # Proxy (e.g. Buyee/ZenMarket) service + payment fee, international shipping, US duty.
-        landed = (5.0 + 0.035 * listing["price"] + float(watch.get("import_ship") or 35)
-                  + float(watch.get("import_duty") if watch.get("import_duty") is not None else 0.15) * listing["price"])
-        cost += landed
+    landed = landed_cost(listing, watch)
+    cost += landed
     fees = fee_for(sell_on, resale)
     net = resale - fees - ship_out - cost
     discount = 1 - listing["price"] / resale

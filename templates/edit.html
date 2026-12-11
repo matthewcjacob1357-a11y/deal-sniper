@@ -15,7 +15,7 @@
 <div><label>Min net profit $</label><input name="min_profit" value="{{ w.min_profit or 0 }}"></div>
 <div><label>Max buy price $</label><input name="max_price" value="{{ w.max_price or '' }}"></div>
 <div><label>Asking → sold haircut %</label><input name="ask_to_sale" value="{{ ((w.ask_to_sale or 0.85)*100)|round|int }}"></div>
-<div><label>Import shipping $ (Yahoo JP)</label><input name="import_ship" value="{{ w.import_ship if w.import_ship is not none else 35 }}"></div>
+<div><label>Import shipping $ (Yahoo JP / Rakuma)</label><input name="import_ship" value="{{ w.import_ship if w.import_ship is not none else 35 }}"></div>
 <div><label>Import duty %</label><input name="import_duty" value="{{ ((w.import_duty if w.import_duty is not none else 0.15)*100)|round|int }}"></div>
 <div><label>Check every (minutes, ≥15)</label><input name="interval_min" value="{{ w.interval_min or 30 }}"></div>
 <div><label><input type="checkbox" name="enabled" style="width:auto" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
@@ -23,6 +23,7 @@
 <div><label>Grailed designer path(s), comma</label><input name="grailed_paths" value="{{ w.grailed_paths or '' }}" placeholder="rick-owens/footwear"></div>
 <div><label>Poshmark brand</label><input name="poshmark_brand" value="{{ w.poshmark_brand or '' }}" placeholder="Rick_Owens"></div>
 <div><label>Yahoo! Auctions Japan keywords</label><input name="yahoojp_query" value="{{ w.yahoojp_query or '' }}" placeholder="リックオウエンス ラモーンズ"></div></div>
+<p class="mut">2nd Street USA, Bunjang Global (KR) and VSP Consignment are added automatically from the brand + keywords, and Rakuma (JP) from the Japanese keywords.</p>
 {% if w.ref_token %}<input type="hidden" name="ref_token" value="{{ w.ref_token }}"><p class="mut">📷 Your visual-search photo will be attached as this watch's reference photo (used by the reference gate on every scan).</p>{% endif %}
 {% if is_admin %}<label>…or sources JSON (admin)</label><textarea name="sources" rows="3"></textarea>{% endif %}
 {% else %}<label>Sources (JSON)</label><textarea name="sources" rows="6">{{ w.sources if w.sources is string else (w.sources|tojson(indent=1)) }}</textarea>{% endif %}
