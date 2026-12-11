@@ -461,6 +461,8 @@ def _inline_poller():
     while True:
         try:
             for w in db.get_watches(enabled_only=True):
+                while search.live_busy():   # don't stack a scan on top of a live search (512 MB)
+                    time.sleep(5)
                 if poller.due(w, time.time()) and w["id"] not in _running:
                     _running.add(w["id"])
                     try:

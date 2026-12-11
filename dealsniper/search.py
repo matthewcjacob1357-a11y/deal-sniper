@@ -22,7 +22,8 @@ SOURCE_BUDGET = 12.0     # seconds for listing pages
 TOTAL_BUDGET = 20.0      # seconds for the whole live search (gunicorn timeout is 120)
 LIVE_IMG_GAP = 0.25      # seconds between thumbnail requests to the same image CDN
 BRAND_ROUTE_P = 0.6      # photo-only: route by detected brand only when CLIP is this sure
-_pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="live")
+_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="live")
+LIVE_LOCK = threading.BoundedSemaphore(1)   # one live search at a time on the 512 MB instance
 
 
 class SearchError(Exception):
@@ -239,7 +240,26 @@ def _as_candidate(l, x):
             "live": True, "fake_words": fake, "cat": tagger.category_of(x.get("emb"))}
 
 
+def live_busy():
+    """True while a live search is running (the inline poller waits instead of starting a scan)."""
+    if LIVE_LOCK.acquire(blocking=False):
+        LIVE_LOCK.release()
+        return False
+    return True
+
+
 def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, limit=LIVE_MAX):
+    if not LIVE_LOCK.acquire(timeout=budget):
+        raise SearchError("Another live search is running on this small free server; try again in a few seconds.")
+    try:
+        return _live_candidates(qf, plan, budget, run, feat, limit)
+    finally:
+        LIVE_LOCK.release()
+        import gc
+        gc.collect()
+
+
+def _live_candidates(qf, plan, budget, run, feat, limit):
     """Pipelined live search: every source is fetched in parallel and, as soon as one returns,
     its best `quota` listings start downloading thumbnails (per-CDN polite gap) while the
     other sources are still loading. Hard deadline; stragglers are dropped, never retried.
@@ -272,7 +292,12 @@ def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, 
     for f in pending:
         f.cancel()
     out = [_as_candidate(imgs[f], f.result()) for f in imgs if f in done and not f.exception() and f.result()]
-    return out, {"status": status, "fetched": fetched, "considered": len(imgs), "embedded": len(out),
+    rss = None
+    try:
+        rss = next(int(l.split()[1]) // 1024 for l in open("/proc/self/status") if l.startswith("VmRSS:"))
+    except (OSError, StopIteration):
+        pass
+    return out, {"rss_mb": rss, "status": status, "fetched": fetched, "considered": len(imgs), "embedded": len(out),
                  "skipped": len(pending), "t_pages": round(t1 - t0, 1), "t_total": round(time.time() - t0, 1)}
 
 

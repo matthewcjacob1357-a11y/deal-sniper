@@ -339,3 +339,15 @@ def test_merge_drops_wrong_garment_indexed_when_category_known():
                {"url": "i2", "title": "Stussy hoodie", "phash": "3", "sim": 0.6, "parts": {"clip": 0.9, "category": 0.08}}]
     m = search.merge_results(indexed, live, need_category=True)
     assert [r["url"] for r in m] == ["i2", "u1"]
+
+
+def test_one_live_search_at_a_time():
+    assert not search.live_busy()
+    search.LIVE_LOCK.acquire()
+    try:
+        assert search.live_busy()
+        with pytest.raises(search.SearchError):
+            search.live_candidates({}, {"queries": {}}, budget=0.1)
+    finally:
+        search.LIVE_LOCK.release()
+    assert not search.live_busy()
