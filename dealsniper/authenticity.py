@@ -25,7 +25,18 @@ from . import filters, vision
 
 VERIFIED, REVIEW, QUARANTINE, NOISE = ("Verified Lead", "Review Carefully",
                                        "Quarantined: Likely Fake", "Filtered: Noise")
-COMP_OK = (VERIFIED, REVIEW)
+COMP_OK = (VERIFIED, REVIEW)          # shown as leads
+FAKE_PATTERN = ("S1", "S2", "S3", "S4")
+
+
+def comp_eligible(v):
+    """Market comps are stricter than leads: a 'Review Carefully' listing only counts toward
+    the market price if its doubts are not fake patterns (e.g. just a weak photo match).
+    Seen live: a 5-seller copy-paste ring of 'Gently used' Alpha SVs at $269-288 sat at
+    Review and pulled the market estimate to ~$245."""
+    if v["verdict"] == VERIFIED:
+        return True
+    return v["verdict"] == REVIEW and not any(r["impact"] < 0 and r["signal"] in FAKE_PATTERN for r in v["reasons"])
 NEWISH = {"New", "New with tags", "New (boutique)", "Like new"}
 PEER = {"Grailed", "Poshmark", "Yahoo JP", "Depop", "Mercari", "eBay", "Craigslist"}
 
@@ -135,7 +146,7 @@ def s3_price(l, stats, retail, lower_tail_cluster):
         elif z <= -2 and flawed:
             out.append(_r("S3", "Cheap but worn/flawed: plausible thrift steal", 0, f"robust z = {z:.1f}"))
     if l["id"] in lower_tail_cluster:
-        out.append(_r("S3", "Bunched with other cheap 'new' listings", -20, lower_tail_cluster[l["id"]]))
+        out.append(_r("S3", "Bunched with other cheap 'new' listings", -25, lower_tail_cluster[l["id"]]))
     return out
 
 
@@ -180,7 +191,7 @@ def s4_seller_template(l, batch, shingle_map, anchor=None):
             if jaccard(mine, shingle_map.get(o["id"], set())) >= TEMPLATE_JACCARD:
                 sellers.add((o["platform"], o.get("seller") or o["id"]))
         if len(sellers) >= 3:
-            out.append(_r("S4", f"Templated title shared by {len(sellers)} sellers", -30,
+            out.append(_r("S4", f"Templated title shared by {len(sellers)} sellers", -50 if len(sellers) >= 5 else -30,
                           "word-shingle fingerprint match (copy-paste ring)"))
     if "\u2011" in (l.get("title") or ""):
         out.append(_r("S4", "Machine-generated title", -15, "non-breaking hyphens typical of generated listings"))
@@ -238,7 +249,7 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
     for sh in shingle_map.values():
         for x in sh:
             df[x] = df.get(x, 0) + 1
-    common = {x for x, n in df.items() if n > max(3, 0.2 * len(batch))}
+    common = {x for x, n in df.items() if n > max(8, 0.2 * len(batch))}
     shingle_map = {k: v - common for k, v in shingle_map.items()}
     pre, results = {}, {}
     # pass 1: everything that doesn't depend on price comps

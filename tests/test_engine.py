@@ -263,3 +263,21 @@ def test_s5_gate_is_batch_calibrated():
     sims = [0.58, 0.66, 0.70, 0.72, 0.73, 0.75, 0.78, 0.45]
     r = A.assess([item(i, c) for i, c in enumerate(sims)], {}, refs=[ref])
     assert [r[f"x{i}"]["verdict"] == A.NOISE for i in range(len(sims))] == [False] * 7 + [True]
+
+
+def test_review_ring_listings_never_become_comps(tmpdb):
+    """'Gently used' copy-paste ring at Review must not set the market price."""
+    wid = tmpdb.save_watch({"name": "Alpha", "must_include": "alpha sv", "sources": {}, "resell_platform": "grailed",
+                            "retail": 900, "ship_out": 15})
+    clean = [L(f"c{i}", f"Arcteryx Alpha SV {w} jacket", 480 + i * 15, cond="Gently used")
+             for i, w in enumerate(["olive vintage", "red mens", "24k black", "orange large", "blue medium",
+                                    "first edition", "dark jade", "green xl"])]
+    ring = [L(f"r{i}", "Arc'teryx Alpha SV Jacket, two-tone, GORE-TEX hardshell, size L", 270 + i * 4,
+              seller=f"ring{i}", cond="Gently used") for i in range(5)]
+    r = scan.run_watch(tmpdb.get_watch(wid), listings=clean + ring, analyse_images=False)
+    with tmpdb.conn() as c:
+        prices = tmpdb.comp_prices(c, wid)
+    assert len(prices) == 8 and min(prices) >= 480
+    assert r["baseline"]["ask_median"] >= 480
+    assert A.comp_eligible({"verdict": A.REVIEW, "reasons": [{"signal": "S5", "impact": -10}]})
+    assert not A.comp_eligible({"verdict": A.REVIEW, "reasons": [{"signal": "S4", "impact": -30}]})

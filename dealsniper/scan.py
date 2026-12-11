@@ -108,6 +108,7 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         for l in listings:
             v = verdicts[l["id"]]
             ok = v["verdict"] in authenticity.COMP_OK
+            is_comp = l.get("comp") is not False and authenticity.comp_eligible(v)
             counts[v["verdict"]] = counts.get(v["verdict"], 0) + 1
             reason = v["noise"] or ("" if ok else "; ".join(r["label"] for r in v["reasons"] if r["impact"] < 0)[:300])
             if not ok:
@@ -125,13 +126,13 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                        title=excluded.title, condition=excluded.condition, image=excluded.image,
                        last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
                        last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
-                       reasons=excluded.reasons, ref_sim=excluded.ref_sim""",
+                       reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
-                       l["condition"], l.get("size") or "", 0 if l.get("comp") is False else 1, l["url"],
+                       l["condition"], l.get("size") or "", int(is_comp), l["url"],
                        l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
                        reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
                        v["ref_sim"]))
-            l["_ok"] = ok
+            l["_ok"], l["_comp"] = ok, is_comp
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))
         new_deals, scored = [], 0
@@ -140,7 +141,7 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                 c.execute("UPDATE listings SET score=0, math=? WHERE watch_id=? AND id=?", ("{}", watch["id"], l["id"]))
                 continue
             loo = list(pool)
-            if l.get("comp") is not False and l["price"] in loo:
+            if l.get("_comp") and l["price"] in loo:
                 loo.remove(l["price"])  # leave-one-out: a listing never sets its own comp
             b = scoring.baseline(loo, watch.get("ask_to_sale"))
             m = scoring.score(l, b, watch, watch.get("market_override"))

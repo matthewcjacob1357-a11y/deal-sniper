@@ -21,7 +21,7 @@
 <div class="card" style="border-top-left-radius:0"><table><tr><th></th><th>Listing</th><th>Price</th>{% if tab=='deals' %}<th>Under</th><th>Net flip</th><th>Score</th>{% endif %}<th>Authenticity Engine</th></tr>
 {% for r in rows %}{% set m = r.math %}<tr>
 <td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
-<td style="max-width:380px"><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.seller %} · {{ r.seller }}{% endif %}{% if not r.comp %} · import (not a comp){% endif %}{% if r.ref_sim %} · ref sim {{ '%.2f'|format(r.ref_sim) }}{% endif %}</span></td>
+<td style="max-width:380px"><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.seller %} · {{ r.seller }}{% endif %}{% if not r.comp %} · <span title="imports and listings with fake-pattern doubts never set the market price">not used as a comp</span>{% endif %}{% if r.ref_sim %} · ref sim {{ '%.2f'|format(r.ref_sim) }}{% endif %}</span></td>
 <td>{{ r.price|money }}</td>{% if tab=='deals' %}<td>{{ m.discount|pct }}</td><td class="{{ 'good' if m.net_profit and m.net_profit>0 else 'bad' }}">{{ m.net_profit|money }}</td><td><b>{{ r.score }}</b></td>{% endif %}
 <td style="max-width:330px">{% include "_badges.html" %}{% if r.verdict == 'Filtered: Noise' %}<br><span class="mut">{{ r.reason }}</span>{% endif %}</td></tr>
 {% else %}<tr><td colspan="7" class="mut">Nothing here yet.</td></tr>{% endfor %}</table></div>{% endblock %}
