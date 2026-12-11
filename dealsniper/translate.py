@@ -539,7 +539,7 @@ def is_translated(row):
 
 
 # ---------------------------------------------------------------- background backfill of stored listings
-_bf = {"done": 0, "steps": 0, "running": False, "last": 0.0, "last_n": 0, "last_foreign": 0, "last_english": 0, "last_remote": 0, "error": ""}
+_bf = {"done": 0, "steps": 0, "running": False, "last": 0.0, "last_n": 0, "last_foreign": 0, "last_english": 0, "last_remote": 0, "error": "", "stage": "not started"}
 _bf_skip = {}
 
 
@@ -578,19 +578,25 @@ def backfill_step(db=None, limit=20, timeout=8):
 
 def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_delay=10, pause=2.5, idle=900):
     """Daemon-thread body: batches of 20 every couple of seconds, standing down for live searches, backing off on outages."""
+    _bf["stage"] = "starting"
     sleep(start_delay)
     _bf["running"] = True
     while True:
         try:
+            _bf["stage"] = "paused"
             while should_pause():
                 sleep(2)
+            _bf["stage"] = "step"
             n, pending = backfill_step(db)
             _bf["last"] = time.time()
             if pending == 0 and n == 0:
+                _bf["stage"] = "idle"
                 sleep(pause if _bf["last_english"] else idle)    # more English rows to mark? keep going; else idle
             elif n == 0:
+                _bf["stage"] = "backoff"
                 sleep(60 if cooling() else 20)       # remote unavailable: try again later
             else:
+                _bf["stage"] = "pacing"
                 sleep(pause)
         except Exception as e:
             _bf["error"] = f"{type(e).__name__}: {e}"[:200]
@@ -601,7 +607,7 @@ def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_d
 def stats(db=None):
     d = _dbmod(db)
     out = {"remote": REMOTE, "cooling": cooling(), "providers": provider_status(), "mem_cache": len(MEM),
-           "backfill": {k: _bf[k] for k in ("done", "steps", "last_n", "last_foreign", "last_remote", "error")}}
+           "backfill": {k: _bf[k] for k in ("stage", "done", "steps", "last_n", "last_foreign", "last_english", "last_remote", "error")}}
     try:
         with d.conn() as c:
             out["translated"] = c.execute("SELECT COUNT(*) AS n FROM listings WHERE title_en<>'' AND title_en<>title").fetchone()["n"]
