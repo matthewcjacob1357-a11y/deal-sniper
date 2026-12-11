@@ -65,7 +65,7 @@ def test_feed_gallery_cards_sortbar_and_filters(client):
     cards = re.findall(r'<a class="tt" href="[^"]*" target="_blank" rel="noopener">([^<]+)</a>', h)
     table_titles = re.findall(r'<td><a href="[^"]*" target="_blank" rel="noopener">([^<]+)</a><br>', h) or re.findall(r'<td[^>]*><a href="[^"]*" target="_blank" rel="noopener">([^<]+)</a><br>', h)
     assert cards and set(cards) == set(table_titles)
-    assert "Showing" not in h and "No listings match" not in h
+    assert "Showing <b>" in h and "No listings match" not in h      # result count + chips (see test_cleanup_features)
     assert "No listings match" in page(c, "/?gender=womens&size=XXL")
 
 

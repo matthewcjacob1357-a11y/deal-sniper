@@ -29,7 +29,7 @@ SEEDS = [
                  "poshmark": {"brand": "Rick_Owens", "query": "ramones"},
                  "yahoojp": {"query": "リックオウエンス ラモーンズ"}}},
     {"name": "Stone Island Shadow Project / Ghost", "niche": "outerwear", "query": "shadow project",
-     "must_include": "shadow|ghost", "exclude": "", "resell_platform": "grailed",
+     "must_include": "shadow|ghost|シャドウ|ゴースト", "exclude": "", "resell_platform": "grailed",
      "ship_out": 14, "min_discount": 0.3, "min_profit": 50,
      "sources": {"grailed": {"paths": ["stone-island/outerwear"]},
                  "poshmark": {"brand": "Stone_Island", "query": "shadow project"},
@@ -137,6 +137,21 @@ for _s in SEEDS:
 ENABLE_V2 = ["Rick Owens DRKSHDW Ramones", "Stone Island Shadow Project / Ghost", "Bottega Veneta coats"]
 
 
+def _backfill_jp(w, seed_w):
+    """Add the Yahoo! Auctions JP + Rakuma sources (and the Japanese item terms they need) that the starter watch has in
+    SEEDS but an older database row never got: the v1 Stone Island and Bottega Veneta watches were created without them and
+    the seed list is only applied once per watch name. Existing sources are never overwritten. -> (sources, must_include) or None."""
+    src = dict(w.get("sources") or {})
+    new = [k for k in ("yahoojp", "rakuma") if k not in src and k in seed_w["sources"]]
+    if not new:
+        return None
+    for k in new:
+        src[k] = seed_w["sources"][k]
+    terms = [t for t in (w.get("must_include") or "").split("|") if t]
+    terms += [t for t in seed_w["must_include"].split("|") if t and t not in terms]
+    return src, "|".join(terms)[:200]
+
+
 def seed(db):
     """Idempotent: adds each starter watch once (by name; never duplicates one that already
     exists and never re-adds one an admin deleted after it was seeded), then runs the one-off
@@ -165,4 +180,11 @@ def seed(db):
                 src, must = _merge_v3(w, add)
                 db.save_watch({"sources": src, "must_include": must[:200]}, w["id"])
         db.set_setting("seeds_v3_marketplaces", "1")
+    if db.get_setting("seeds_v4_jp_sources") != "1":
+        by_name = {s["name"]: s for s in SEEDS}
+        for w in db.get_watches():
+            fix = _backfill_jp(w, by_name[w["name"]]) if w["name"] in by_name else None
+            if fix:
+                db.save_watch({"sources": fix[0], "must_include": fix[1]}, w["id"])
+        db.set_setting("seeds_v4_jp_sources", "1")
     return added

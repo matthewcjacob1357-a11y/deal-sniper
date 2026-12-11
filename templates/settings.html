@@ -13,6 +13,6 @@
 <label>Discord webhook URL {% if discord %}<span class="good">(set: {{ discord }})</span>{% endif %}</label><input name="discord_webhook" placeholder="https://discord.com/api/webhooks/… (type __clear__ to remove)">
 <label>Generic webhook URL (JSON POST — ntfy, Zapier, Make, Home Assistant…) {% if generic %}<span class="good">(set: {{ generic }})</span>{% endif %}</label><input name="generic_webhook" placeholder="https://…">
 <p><button class="btn">Save</button> <button class="btn sec" name="test" value="1">Save &amp; send test</button></p>
-<p class="mut">Pull instead of push: <a href="{{ url_for('feed') }}">/feed.json</a> (params: watch, min_score, limit).</p></form>
+<p class="mut">Pull instead of push: <a href="{{ url_for('feed') }}">/feed.json</a> (params: watch, min_score, limit, q, min_price, max_price, gender, size, sort, dir).</p></form>
 {% else %}<div class="card"><b>Alert destinations</b><p class="mut">Discord / webhook alerts are managed by the site admin. <a href="{{ url_for('login', next=request.path) }}">Admin log in</a>.</p></div>{% endif %}
 <div class="card"><b>Fee table used for net profit</b><table>{% for k,f in fees.items() %}<tr><td>{{ k }}</td><td>{{ f.label }}</td></tr>{% endfor %}</table></div>{% endblock %}

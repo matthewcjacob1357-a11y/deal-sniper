@@ -1,0 +1,42 @@
+{% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
+<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><b style="font-size:18px">♥ Saved listings</b><br>
+<span class="mut">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</span></div>
+<div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="f-q"><label for="sv-q">Filter saved <span class="mut">(press /)</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
+<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
+<div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
+<div class="v-gal"><div class="gal" id="sv-gal"></div></div>
+<div class="card v-table" id="sv-tbl" style="padding:0 14px"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-rows');
+function web(u){return /^https?:\/\//i.test(u||'')}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function money(p){return p==null?'—':'$'+Math.round(p).toLocaleString('en-US')}
+function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size:''].filter(Boolean).join(' · ')}
+function ago(t){var s=Math.max(0,(Date.now()-(t||0))/1000);return s<90?'just now':s<5400?Math.round(s/60)+'m ago':s<172800?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
+function link(l,c){var a=el('a',c,l.title||l.url);if(web(l.url)){a.href=l.url;a.target='_blank';a.rel='noopener'}return a}
+function acts(l){var w=el('span','acts');w.setAttribute('data-l',JSON.stringify(l));var b=el('button','sv','♥');b.type='button';b.setAttribute('aria-pressed','true');w.appendChild(b);
+ if(web(l.image)){var z=el('button','zm','⤢');z.type='button';z.title='Zoom photo';z.setAttribute('aria-label','Zoom photo');w.appendChild(z)}return w}
+function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',l.title||'');
+ if(web(l.image)){var im=new Image();im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';ph.appendChild(im)}else ph.appendChild(el('span','noimg','No photo'));
+ ph.appendChild(el('span','tl',l.platform||''));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
+ var bd=el('div','bd');bd.appendChild(link(l,'tt'));bd.appendChild(el('div','pr',money(l.price)));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
+ var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';vb.appendChild(rm);bd.appendChild(vb);a.appendChild(bd);return a}
+function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('data-l',JSON.stringify(l));
+ if(web(l.image)){var b=el('button','zm thb');b.type='button';b.title='Zoom photo';b.setAttribute('aria-label','Zoom photo');var im=new Image();im.className='th';im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';b.appendChild(im);lw.appendChild(b)}
+ t0.appendChild(lw);tr.appendChild(t0);
+ var t1=el('td');t1.appendChild(link(l));t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
+ tr.appendChild(el('td',null,money(l.price)));tr.appendChild(el('td','mut',ago(l.savedAt)));
+ var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';t4.appendChild(rm);tr.appendChild(t4);return tr}
+function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),list=all.filter(function(l){var tx=((l.title||'')+' '+(l.platform||'')).toLowerCase();return terms.every(function(t){return tx.indexOf(t)>-1})});
+ gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
+ $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s');
+ $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
+ gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}
+$('sv-q').addEventListener('input',render);
+$('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});
+document.addEventListener('ds:saved',render);document.addEventListener('DOMContentLoaded',render);   /* window.DS comes from the script at the end of <body> */
+})();
+</script>{% endblock %}

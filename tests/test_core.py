@@ -236,7 +236,9 @@ def test_scan_dedupes_across_scans_and_alerts_once(tmpdb, monkeypatch):
 
 
 def test_flask_pages(tmpdb):
+    import importlib
     import app as appmod
+    importlib.reload(appmod)      # seed the starter watches into this test's fresh DB whatever imported `app` before
     c = appmod.app.test_client()
     for p in ["/", "/sources", "/watches/new", "/feed.json", "/healthz", "/search", "/engine"]:
         assert c.get(p).status_code == 200, p

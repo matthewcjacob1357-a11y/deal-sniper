@@ -57,6 +57,9 @@ VIEWS = ("gallery", "table")
 IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
+FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price")
+PAGE_LINKS = (("index", "Deal feed"), ("visual_search", "Visual search"), ("engine", "Authenticity Engine"),
+              ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
 def display_prefs():
@@ -95,12 +98,49 @@ def ctx():
 
     def keep_args():
         """Hidden-input pairs: every current arg except the gender/size facets (the form re-supplies those)."""
-        return [(k, v) for k, v in request.args.items(multi=True) if k not in ("gender", "size", "strict", "unk")]
+        return [(k, v) for k, v in request.args.items(multi=True) if k not in FACET_KEYS]
+
+    def chips():
+        """Removable active-filter chips for the current page: [{label, href}] (each href drops just that filter)."""
+        fc = facets.parse_args(request.args)
+        out = []
+        niche, platform = request.args.get("niche"), request.args.get("platform")
+        if request.endpoint == "index" and niche:
+            out.append({"label": f"Category: {niche}", "href": href(niche=None)})
+        if request.endpoint == "index" and platform:
+            out.append({"label": f"Marketplace: {platform}", "href": href(platform=None)})
+        if fc["gender"]:
+            out.append({"label": facets.GENDER_LABELS[fc["gender"]] + (" (stated only)" if fc["strict"] else ""),
+                        "href": href(gender=None, strict=None)})
+        if fc["size"]:
+            out.append({"label": f"Size: {fc['size']}" + (" (+ no size)" if fc["unk"] else ""), "href": href(size=None, unk=None)})
+        if fc["min_price"] is not None or fc["max_price"] is not None:
+            out.append({"label": facets.price_label(fc["min_price"], fc["max_price"]), "href": href(min_price=None, max_price=None)})
+        if fc["q"]:
+            out.append({"label": f"“{fc['q']}”", "href": href(q=None)})
+        return out
+
+    def clear_all_href():
+        return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
     ds_view, ds_img = display_prefs()
-    return {"ds_view": ds_view, "ds_img": ds_img, "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
             "size_suggestions": facets.SIZE_SUGGESTIONS}
+
+
+@app.template_filter("ldata")
+def ldata(r):
+    """JSON for a listing's data-l attribute (what the Saved list and the photo zoom read)."""
+    p = r.get("price")
+    return json.dumps({"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
+                       "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
+                       "size": r.get("size") or "", "gender": r.get("gender") or ""}, ensure_ascii=False, separators=(",", ":"))
+
+
+@app.template_filter("num")
+def num_filter(v):
+    return facets.num(v)
 
 
 @app.template_filter("money")
@@ -176,8 +216,8 @@ def logout():
 @app.route("/")
 def index():
     niche = request.args.get("niche")
-    f = facets.parse_args(request.args)
-    deals = scan.top_deals(None, limit=400 if facets.active(f) else 150)
+    fc = facets.parse_args(request.args)
+    deals = scan.top_deals(None, limit=400 if facets.active(fc) else 150)
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
@@ -185,23 +225,23 @@ def index():
     platform = request.args.get("platform")
     if platform:
         deals = [d for d in deals if d["platform"] == platform]
-    deals = facets.apply(deals, f)[:150]
+    deals = facets.apply(deals, fc)[:150]
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
         d["is_alert"] = bool(d["math"].get("market")) and scoring.is_alert(d["math"], watches.get(d["watch_id"], {}))
     with db.conn() as c:
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
-        f = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
+        nf = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
     return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
-                           platforms=platforms, platform=platform,
-                           running=_running, nq=q, nf=f)
+                           platforms=platforms, platform=platform, count=len(deals),
+                           running=_running, nq=q, nf=nf)
 
 
 @app.route("/watch/<int:wid>")
 def watch(wid):
     w = db.get_watch(wid) or abort(404)
-    tab = request.args.get("tab", "deals")
+    tab = "flagged" if request.args.get("tab") == "flagged" else "deals"
     with db.conn() as c:
         rows = c.execute("SELECT * FROM listings WHERE watch_id=? AND last_seen >= ? ORDER BY COALESCE(score,-1) DESC, COALESCE(auth_score,-1) DESC",
                          (wid, (w.get("last_scan") or 0) - 3600)).fetchall()
@@ -210,7 +250,7 @@ def watch(wid):
     for r in rows:
         r["math"] = json.loads(r["math"] or "{}")
         r["reasons"] = json.loads(r["reasons"] or "[]")
-    rows = facets.apply(rows, facets.parse_args(request.args))   # ?gender= & ?size= (both tabs)
+    rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / min_price / max_price (both tabs)
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
@@ -218,7 +258,7 @@ def watch(wid):
     good = sorting.sort_rows(good, sort, sdir)
     bad = sorting.sort_rows(bad, sort, sdir)
     w["status"] = json.loads(w.get("last_status") or "{}")
-    return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, base=base, sort=sort, sdir=sdir,
+    return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, count=len(good) if tab == "deals" else len(bad), base=base, sort=sort, sdir=sdir,
                            running=_running, refs=refs, n_good=len(good), n_bad=len(bad))
 
 
@@ -247,6 +287,16 @@ def _form_to_watch(f):
             "import_ship": num("import_ship") if num("import_ship") is not None else 35,
             "import_duty": (num("import_duty") if num("import_duty") is not None else 15) / 100,
             "interval_min": max(15, int(num("interval_min") or 30)), "enabled": 1 if f.get("enabled") else 0}
+
+
+def _form_view(base, form, parsed):
+    """Watch dict for re-rendering edit.html after a rejected POST: the typed text fields as typed, but the numeric ones
+    (stored as fractions: min_discount, import_duty ... and read by the template as such) from the parsed form, never
+    the raw '25' strings (that mismatch was the 500 on POST /watches/new)."""
+    w = {**base, **form.to_dict()}
+    w.update({k: parsed[k] for k in ("min_discount", "min_profit", "min_confidence", "max_price", "retail", "ask_to_sale",
+                                     "ship_out", "import_ship", "import_duty", "interval_min", "enabled")})
+    return w
 
 
 def _sources_from_simple(f):
@@ -291,7 +341,7 @@ def new_watch():
         d["sources"] = d["sources"] if is_admin() and request.form.get("sources") else _sources_from_simple(request.form)
         if not d["sources"]:
             flash("Add at least one source (a Grailed designer path, a Poshmark brand, or Yahoo JP keywords).")
-            return render_template("edit.html", w={**blank, **request.form}, fees=scoring.FEES, new=True)
+            return render_template("edit.html", w=_form_view(blank, request.form, d), fees=scoring.FEES, new=True)
         d["created_by"] = ip_hash()
         wid = db.save_watch(d)
         if search.attach_search_ref(wid, request.form.get("ref_token")):
@@ -322,7 +372,7 @@ def edit_watch(wid):
         d = _form_to_watch(request.form)
         if d["sources"] is None:
             flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
-            return render_template("edit.html", w={**w, **request.form}, fees=scoring.FEES, new=False)
+            return render_template("edit.html", w=_form_view(w, request.form, d), fees=scoring.FEES, new=False)
         db.save_watch(d, wid)
         return redirect(url_for("watch", wid=wid))
     return render_template("edit.html", w=w, fees=scoring.FEES, new=False)
@@ -398,6 +448,7 @@ def visual_search():
     f = facets.parse_args(request.values)
     sort, sdir = sorting.parse_search(request.values)
     v["f"], v["sort"], v["sdir"] = f, sort, sdir
+    v["facets_active"] = facets.active(f)
     if request.method == "POST":
         live = request.form.get("mode", "live") != "indexed"
         if limited("search") or (live and limited("live_search")):
@@ -459,7 +510,8 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
 def api_search():
     if limited("search"):
         return jsonify({"error": "rate limited"}), 429
-    j = request.get_json(silent=True) or {}
+    j = request.get_json(silent=True)
+    j = j if isinstance(j, dict) else {}
     live = str(request.values.get("live") or j.get("live") or "") in ("1", "true", "yes")
     if live and limited("live_search"):
         return jsonify({"error": "live search rate limited (12/hour)"}), 429
@@ -483,7 +535,7 @@ def _api_search(j, live):
     k = min(30, request.args.get("k", 12, type=int))
     tags = tagger.tag(qf.get("emb"))
     plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
-    f = facets.parse_args({**{k: j.get(k) for k in ("gender", "size", "strict", "unk") if j.get(k) is not None},
+    f = facets.parse_args({**{k: j.get(k) for k in FACET_KEYS if j.get(k) is not None},
                            **request.values.to_dict()})
     sort, sdir = sorting.parse_search({"sort": request.values.get("sort") or j.get("sort"),
                                        "dir": request.values.get("dir") or j.get("dir")})
@@ -500,7 +552,7 @@ def _api_search(j, live):
     keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
             "gender", "size")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
-                    "sort": sort, "dir": sdir, "filters": {"gender": f["gender"] or None, "size": f["size"] or None},
+                    "sort": sort, "dir": sdir, "filters": _filters_json(f),
                     "count": len(res),
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
@@ -541,6 +593,11 @@ def settings():
                            generic=alerts.mask(db.get_setting("generic_webhook")), fees=scoring.FEES)
 
 
+def _filters_json(f):
+    return {"gender": f["gender"] or None, "size": f["size"] or None, "q": f["q"] or None,
+            "min_price": f["min_price"], "max_price": f["max_price"]}
+
+
 @app.route("/feed.json")
 def feed():
     f = facets.parse_args(request.args)
@@ -553,8 +610,14 @@ def feed():
     keep = ("watch", "platform", "title", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
             "first_seen", "score", "math", "verdict", "auth_score", "reasons")
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir,
-                    "filters": {"gender": f["gender"] or None, "size": f["size"] or None},
+                    "filters": _filters_json(f),
                     "deals": [{k: r.get(k) for k in keep} for r in rows]})
+
+
+@app.route("/saved")
+def saved():
+    """Listings the visitor bookmarked. They live in this browser's localStorage ('ds_saved'); the page only supplies the shell."""
+    return render_template("saved.html")
 
 
 @app.route("/sources")

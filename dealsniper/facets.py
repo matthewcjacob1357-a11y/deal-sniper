@@ -3,7 +3,7 @@
 * infer_gender(listing) -> "mens" | "womens" | "unisex" | "unknown"
 * size_tokens(text) / size_match(listing, wanted) -> reliable size matching (letters, EU/US/IT/JP
   shoe + clothing sizes, waist sizes) that never reads a price or a year as a size.
-* parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1` query parameters used by
+* parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1`, `q=`, `min_price=`, `max_price=` query parameters used by
   `/`, `/feed.json`, `/watch/<id>`, `/search` and `/api/search`."""
 import re
 from urllib.parse import urlparse
@@ -213,20 +213,70 @@ def size_attr(l):
 
 
 # ---------------------------------------------------------------- request params + filtering
+MAX_Q = 80
+
+
+def _price(v):
+    """'100', '$1,250.50', 99.5 -> float >= 0; anything else (blank, text, negative, NaN, inf) -> None."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        x = float(str(v).strip().replace("$", "").replace(",", ""))
+    except ValueError:
+        return None
+    return x if x == x and 0 <= x < 1e9 else None
+
+
+def num(v):
+    """Price for display / URLs: 100.0 -> '100', 99.5 -> '99.5'."""
+    return "" if v is None else f"{v:g}"
+
+
 def parse_args(args):
-    """-> {'gender': ''|mens|womens|unisex, 'size': str, 'strict': bool, 'unk': bool} (unknown values ignored)."""
-    g = (args.get("gender") or "").strip().lower()
+    """-> {'gender', 'size', 'strict', 'unk', 'q': str, 'min_price': float|None, 'max_price': float|None}.
+    Unknown / invalid values are ignored (never an error); min > max is swapped."""
+    g = str(args.get("gender") or "").strip().lower()
     g = {"men": "mens", "man": "mens", "male": "mens", "women": "womens", "woman": "womens", "female": "womens"}.get(g, g)
     flag = lambda k: str(args.get(k) or "").strip().lower() in ("1", "true", "yes", "on")
-    return {"gender": g if g in GENDERS else "", "size": re.sub(r"\s+", " ", (args.get("size") or "").strip())[:80],
-            "strict": flag("strict"), "unk": flag("unk")}
+    lo, hi = _price(args.get("min_price")), _price(args.get("max_price"))
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    return {"gender": g if g in GENDERS else "", "size": re.sub(r"\s+", " ", str(args.get("size") or "").strip())[:80],
+            "strict": flag("strict"), "unk": flag("unk"),
+            "q": re.sub(r"\s+", " ", str(args.get("q") or "").strip())[:MAX_Q],
+            "min_price": lo, "max_price": hi}
 
 
 def active(f):
-    return bool(f.get("gender") or f.get("size"))
+    return bool(f.get("gender") or f.get("size") or f.get("q") or f.get("min_price") is not None
+                or f.get("max_price") is not None)
+
+
+def haystack(l):
+    """Lower-cased searchable text of a listing: title, brand, seller and marketplace."""
+    return " ".join(str(l.get(k) or "") for k in ("title", "brand", "seller", "platform")).lower()
+
+
+def q_ok(text, q):
+    """Every word of the quick search must appear (substring, case-insensitive) in `text` (already lower-cased)."""
+    return all(t in text for t in (q or "").lower().split())
+
+
+def price_ok(price, lo, hi):
+    if lo is None and hi is None:
+        return True
+    try:
+        p = float(price)
+    except (TypeError, ValueError):
+        return False
+    return p == p and (lo is None or p >= lo) and (hi is None or p <= hi)
 
 
 def row_ok(l, f):
+    if f.get("q") and not q_ok(haystack(l), f["q"]):
+        return False
+    if not price_ok(l.get("price"), f.get("min_price"), f.get("max_price")):
+        return False
     if f.get("gender") and not gender_ok(infer_gender(l), f["gender"], f.get("strict")):
         return False
     if f.get("size"):
@@ -237,10 +287,11 @@ def row_ok(l, f):
 
 
 def annotate(rows):
-    """Add the normalised `gender` and `size_attr` to each row (for display, JSON and data-* attributes)."""
+    """Add the normalised `gender`, `size_attr` and lower-cased `q_attr` to each row (display, JSON and data-* attributes)."""
     for r in rows:
         r["gender"] = infer_gender(r)
         r["size_attr"] = size_attr(r)
+        r["q_attr"] = haystack(r)
     return rows
 
 
@@ -260,7 +311,19 @@ def carry(f):
         p.append(("strict", "1"))
     if f.get("unk"):
         p.append(("unk", "1"))
+    if f.get("q"):
+        p.append(("q", f["q"]))
+    if f.get("min_price") is not None:
+        p.append(("min_price", num(f["min_price"])))
+    if f.get("max_price") is not None:
+        p.append(("max_price", num(f["max_price"])))
     return p
+
+
+def price_label(lo, hi):
+    if lo is not None and hi is not None:
+        return f"${lo:,.0f}–${hi:,.0f}"
+    return f"≥ ${lo:,.0f}" if lo is not None else f"≤ ${hi:,.0f}"
 
 
 SIZE_SUGGESTIONS = ["XS", "S", "M", "L", "XL", "XXL", "One size", "28", "30", "32", "34", "36", "38", "40", "42", "43", "44",
