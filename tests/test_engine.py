@@ -250,3 +250,16 @@ def test_public_flask_search_and_refs(tmpdb, monkeypatch):
     assert c.post(f"/watch/{wid}/delete").status_code in (302, 403)   # admin only
     r = c.post("/search", data={"image_url": "http://127.0.0.1/x.jpg"})
     assert b"private or internal" in r.data or b"couldn" in r.data.lower()
+
+
+def test_s5_gate_is_batch_calibrated():
+    """Studio reference vs real-world photos: genuine items sit around 0.55-0.80 and must survive;
+    only clear outliers are filtered."""
+    def item(i, c):
+        e = np.array([c, (1 - c * c) ** 0.5, 0], dtype=np.float32)
+        return L(f"x{i}", f"Arcteryx Alpha SV jacket {i}", 500 + i, feat={"emb": e, "color": [1.0],
+                                                                         "phash": f"{i:016x}", "dhash": f"{i * 7919:016x}"})
+    ref = {"emb": np.array([1, 0, 0], dtype=np.float32), "color": [1.0]}
+    sims = [0.58, 0.66, 0.70, 0.72, 0.73, 0.75, 0.78, 0.45]
+    r = A.assess([item(i, c) for i, c in enumerate(sims)], {}, refs=[ref])
+    assert [r[f"x{i}"]["verdict"] == A.NOISE for i in range(len(sims))] == [False] * 7 + [True]

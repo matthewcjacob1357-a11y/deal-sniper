@@ -187,24 +187,38 @@ def s4_seller_template(l, batch, shingle_map, anchor=None):
     return out
 
 
-def s5_reference(l, refs):
+def ref_sim(l, refs):
     f = l.get("feat")
     if not refs or not f or f.get("emb") is None:
-        return [], None
+        return None
     sims = [vision.cos(f["emb"], r["emb"]) for r in refs if r.get("emb") is not None]
-    if not sims:
+    return max(sims) if sims else None
+
+
+# S5 is calibrated per batch. A studio product shot and a real-world listing photo of
+# the same jacket typically score 0.55-0.80 CLIP cosine (measured live on Render on
+# 2026-12-11 against the arcteryx.com Alpha SV image), so a fixed cut-off would throw away
+# genuine items. Instead a listing must be an outlier versus the other listings that
+# passed the text filters, and below an absolute floor.
+GATE_DROP, WEAK_DROP, STRONG_GAIN, GATE_FLOOR = 0.18, 0.10, 0.08, 0.62
+
+
+def s5_reference(l, refs, batch_median=None):
+    sim = ref_sim(l, refs)
+    if sim is None:
         return [], None
-    sim = max(sims)
+    f = l["feat"]
+    m = batch_median if batch_median is not None else 0.75
     csim = max((vision.color_sim(f.get("color"), r.get("color")) or 0) for r in refs)
     out = []
-    if sim < 0.70:
-        out.append(_r("S5", "Doesn't look like the reference", -100, f"CLIP similarity {sim:.2f}"))
-    elif sim < 0.78:
-        out.append(_r("S5", "Weak visual match to reference", -15, f"CLIP similarity {sim:.2f}"))
-    elif sim >= 0.86:
+    if sim < min(GATE_FLOOR, m - GATE_DROP):
+        out.append(_r("S5", "Doesn't look like the reference", -100, f"CLIP similarity {sim:.2f} (batch median {m:.2f})"))
+    elif sim < m - WEAK_DROP:
+        out.append(_r("S5", "Weak visual match to reference", -10, f"CLIP similarity {sim:.2f} (batch median {m:.2f})"))
+    elif sim >= max(0.80, m + STRONG_GAIN):
         out.append(_r("S5", "Strong visual match to reference", +5, f"CLIP similarity {sim:.2f}"))
-    if csim < 0.3 and sim < 0.86:
-        out.append(_r("S5", "Different colourway than reference", -5, f"colour overlap {csim:.2f}"))
+    if csim < 0.3:
+        out.append(_r("S5", "Different colourway than reference", 0, f"colour overlap {csim:.2f}; fine unless you want that exact colour"))
     return out, round(sim, 3)
 
 
@@ -216,6 +230,8 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
     cp = sorted(p for p in comp_prices if p)
     anchor = retail or market or (cp[len(cp) // 2] if len(cp) >= 5 else None)
     shingle_map = {l["id"]: shingles(l.get("title")) for l in batch}
+    _s = sorted(x for x in (ref_sim(l, refs) for l in batch if not l.get("text_reason")) if x is not None)
+    s5_median = _s[len(_s) // 2] if len(_s) >= 5 else None
     # Drop boilerplate shingles most listings share (brand + model + site prefixes), so
     # only unusual copy-pasted phrasing counts as a template fingerprint.
     df = {}
@@ -237,7 +253,7 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
         reasons += s1_visual_reuse(l, batch, history)
         reasons += s2_qc(l)
         reasons += s4_seller_template(l, batch, shingle_map, anchor)
-        r5, ref_sim = s5_reference(l, refs)
+        r5, rsim = s5_reference(l, refs, s5_median)
         reasons += r5
         if any(r["impact"] <= -100 for r in r5):
             noise = noise or "doesn't match the reference photo"
@@ -245,14 +261,14 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
             hard_fake = True
         if not l.get("feat"):
             reasons.append(_r("photo", "Photo not analysed", -5, "image missing or unreadable"))
-        pre[l["id"]] = (reasons, hard_fake, noise, ref_sim)
+        pre[l["id"]] = (reasons, hard_fake, noise, rsim)
     # comps for S3 = historical clean comps + this batch's listings that survived pass 1
     clean_now = [l["price"] for l in batch if not pre[l["id"]][2] and not pre[l["id"]][1]
                  and 100 + sum(r["impact"] for r in pre[l["id"]][0]) >= 60]
     stats = robust_stats(list(comp_prices) + clean_now)
     tail = lower_tail_clusters([l for l in batch if not pre[l["id"]][2]], stats, retail)
     for l in batch:
-        reasons, hard_fake, noise, ref_sim = pre[l["id"]]
+        reasons, hard_fake, noise, rsim = pre[l["id"]]
         reasons = reasons + s3_price(l, stats, retail, tail) + s1_studio(l, market, retail)
         score = max(0, min(100, 90 + sum(r["impact"] for r in reasons if r["impact"] > -100)))
         if noise:
@@ -263,7 +279,7 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
             verdict = REVIEW
         else:
             verdict = VERIFIED
-        results[l["id"]] = {"score": score, "verdict": verdict, "ref_sim": ref_sim,
+        results[l["id"]] = {"score": score, "verdict": verdict, "ref_sim": rsim,
                             "reasons": [r for r in reasons if r["impact"] != 0 or r["signal"] in ("S1", "S3", "S5")],
                             "noise": noise}
     return results

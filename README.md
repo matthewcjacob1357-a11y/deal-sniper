@@ -25,7 +25,7 @@ The score starts at 90, and every badge adds or subtracts points. The verdict is
 ```bash
 python -m venv dsvenv && dsvenv/bin/pip install -r requirements.txt
 ./build.sh                       # optional: downloads the 89 MB CLIP model into models/
-dsvenv/bin/python -m pytest -q   # 64 tests
+dsvenv/bin/python -m pytest -q   # 65 tests
 dsvenv/bin/python poller.py --once --force --no-alerts
 dsvenv/bin/flask --app app run
 ```
