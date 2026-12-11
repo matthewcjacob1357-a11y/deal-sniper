@@ -8,6 +8,8 @@ UA = os.environ.get(
     "DealSniper/0.1 (+https://github.com/matthewcjacob1357-a11y/deal-sniper; personal resale research)")
 MIN_GAP = float(os.environ.get("DS_HOST_GAP_SEC", "3"))
 TTL = int(os.environ.get("DS_CACHE_SEC", "240"))
+CACHE_MAX_BYTES = int(os.environ.get("DS_CACHE_MAX_BYTES", str(12 * 1024 * 1024)))   # page cache, 512 MB box
+CACHE_ITEM_MAX = 2 * 1024 * 1024
 
 _cache, _robots, _host_last, _host_locks = {}, {}, {}, {}
 _lock = threading.Lock()
@@ -41,6 +43,17 @@ def robots_ok(url):
     return hit[0].can_fetch(UA, url)
 
 
+def _gunzip(body, max_bytes=None):
+    """gzip.decompress with an output cap (no decompression bombs)."""
+    import zlib
+    cap = max_bytes or 25_000_000
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(body, cap + 1)
+    if len(out) > cap:
+        raise ValueError("response too large")
+    return out
+
+
 def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max_bytes=None, lane=0):
     """lane > 0 gives a request its own polite queue on the host (used only for image CDNs,
     so a live search keeps at most 2 thumbnail requests in flight per CDN)."""
@@ -68,7 +81,7 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max
                         if max_bytes and len(body) > max_bytes:
                             raise ValueError("response too large")
                         if r.headers.get("Content-Encoding") == "gzip":
-                            body = gzip.decompress(body)
+                            body = _gunzip(body, max_bytes)
                     break
                 except (http.client.IncompleteRead, EOFError):
                     if attempt == 2:
@@ -82,9 +95,14 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max
             _host_last[host] = time.time()
     if ttl <= 0:
         return body
+    if len(body) > CACHE_ITEM_MAX:
+        return body
     with _lock:
-        if len(_cache) > 300:
-            for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
-                _cache.pop(k, None)
         _cache[url] = (time.time(), body)
+        total = sum(len(v[1]) for v in _cache.values())
+        if len(_cache) > 120 or total > CACHE_MAX_BYTES:   # bounded: oldest pages go first
+            for k in sorted(_cache, key=lambda k: _cache[k][0]):
+                if len(_cache) <= 60 and total <= CACHE_MAX_BYTES // 2:
+                    break
+                total -= len(_cache.pop(k)[1])
     return body

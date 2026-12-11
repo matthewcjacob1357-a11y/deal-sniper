@@ -9,7 +9,17 @@
 Every function degrades gracefully: without the model, search uses hash + colour only."""
 import io, json, os, threading
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+# Decompression-bomb guard: refuse absurd canvases before any pixels are decoded.
+MAX_PIXELS = int(os.environ.get("DS_MAX_IMAGE_PIXELS", "40000000"))      # 40 MP (JPEG decodes downscaled)
+MAX_FULL_DECODE_PIXELS = int(os.environ.get("DS_MAX_FULL_DECODE_PIXELS", "16000000"))  # PNG/WebP/GIF: 16 MP
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+SIDE = 448   # longest side we ever keep in memory
+
+
+class ImageError(ValueError):
+    """Unreadable / unsupported / too-large image. Message is safe to show."""
 
 MODEL = os.environ.get("CLIP_MODEL", os.path.join(os.path.dirname(os.path.dirname(__file__)), "models",
                                                   "vision_model_quantized.onnx"))
@@ -20,7 +30,7 @@ _lock = threading.Lock()
 _sess = None
 
 
-SOFT_LIMIT_MB = int(os.environ.get("DS_SOFT_RSS_MB", "420"))   # Render free = 512 MB hard
+SOFT_LIMIT_MB = int(os.environ.get("DS_SOFT_RSS_MB", "380"))   # Render free = 512 MB hard (container incl. cache)
 
 
 def rss_mb():
@@ -50,21 +60,70 @@ def _load():
         so.intra_op_num_threads = 1
         so.inter_op_num_threads = 1
         so.enable_cpu_mem_arena = False
+        # Pre-packing keeps a second, re-laid-out copy of every int8 weight matrix (~60 MB more
+        # resident, more on some CPUs, plus a transient spike while packing). ~15% slower without it.
+        so.add_session_config_entry("session.disable_prepacking", "1")
         _sess = ort.InferenceSession(MODEL, so, providers=["CPUExecutionProvider"])
     return _sess
 
 
 def open_image(data):
+    """Decode to an RGB image whose longest side is <= SIDE, without ever holding a full-size
+    decode of a big photo: JPEGs are DCT-downscaled while decoding (draft), other formats are
+    size-checked from the header first. Raises ImageError with a friendly message."""
     if isinstance(data, Image.Image):
         img = data
     else:
+        if not data:
+            raise ImageError("That file is empty.")
         if len(data) > MAX_BYTES:
-            raise ValueError("image too large")
-        img = Image.open(io.BytesIO(data))
-        img.draft("RGB", (448, 448))  # fast JPEG downscale while decoding
-    img = ImageOps.exif_transpose(img).convert("RGB")
-    img.thumbnail((448, 448))
-    return img
+            raise ImageError("That image is over 6 MB; please use a smaller photo.")
+        head = bytes(data[:32])
+        if head[4:12] in (b"ftypheic", b"ftypheix", b"ftyphevc", b"ftypmif1", b"ftypmsf1", b"ftypheim", b"ftypheis"):
+            raise ImageError("HEIC photos aren't supported yet. On iPhone, share/export the photo as JPEG "
+                             "(or set Camera > Formats > Most Compatible) and try again.")
+        try:
+            img = Image.open(io.BytesIO(data))
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError, ValueError) as e:
+            raise ImageError("Couldn't read that image (use a JPEG, PNG or WebP under 6 MB).") from e
+        try:
+            w, h = img.size
+            if w * h > MAX_PIXELS:
+                raise ImageError("That image's dimensions are too large; please use a smaller photo.")
+            if img.format == "JPEG":
+                img.draft("RGB", (SIDE, SIDE))  # fast DCT downscale while decoding (1/2 .. 1/8)
+            elif w * h > MAX_FULL_DECODE_PIXELS:
+                raise ImageError("That image's dimensions are too large; please use a JPEG or a smaller photo.")
+            if getattr(img, "is_animated", False):
+                img.seek(0)
+            img.load()
+        except ImageError:
+            img.close()
+            raise
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as e:
+            img.close()
+            raise ImageError("Couldn't read that image (it may be corrupt or truncated).") from e
+    src = img
+    try:
+        if src.width > SIDE or src.height > SIDE:
+            small = src.copy()
+            small.thumbnail((SIDE, SIDE))   # shrink first so later copies are tiny
+        else:
+            small = src.copy()
+    finally:
+        if src is not data:
+            src.close()
+    out = ImageOps.exif_transpose(small)
+    if out.mode != "RGB":
+        if out.mode in ("RGBA", "LA", "PA") or (out.mode == "P" and "transparency" in out.info):
+            bg = Image.new("RGB", out.size, (255, 255, 255))
+            rgba = out.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            out = bg
+        else:
+            out = out.convert("RGB")
+    out.thumbnail((SIDE, SIDE))
+    return out
 
 
 def _clip_prep(img):

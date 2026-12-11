@@ -2,12 +2,12 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, authenticity, db, filters, images, scoring, vision
+from . import alerts, authenticity, db, filters, images, memory, scoring, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
 log = logging.getLogger("dealsniper.scan")
-MAX_NEW_IMAGES = int(os.environ.get("DS_MAX_NEW_IMAGES", "80"))
+MAX_NEW_IMAGES = int(os.environ.get("DS_MAX_NEW_IMAGES", "40"))   # per scan; the rest next scan
 
 
 def norm_title(t):
@@ -69,25 +69,33 @@ def _mem(watch, stage):
     log.warning("scan %s %s: rss=%sMB", watch.get("id"), stage, vision.rss_mb())
 
 
-def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for):
+def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for, pause=memory.wait_until_settled):
     """Hashes/colour for every photo; CLIP only for text-clean listings. Cached per URL.
-    Stops fetching new photos if the process nears the free instance's memory limit."""
+    Pauses while a visitor image search runs (and its cooldown), and stops fetching new photos
+    if the process nears the free instance's memory limit (checked before every new photo)."""
     new = 0
     for l in sorted(listings, key=lambda x: bool(x.get("text_reason"))):  # clean ones first
         if not l.get("image"):
             l["feat"] = None
             continue
-        if new and new % 10 == 0 and vision.memory_tight():
-            budget = new
         f = images.cached(l["image"])
         want_clip = not l.get("text_reason")
         if f is None or (want_clip and f.get("emb") is None and vision.clip_available()):
+            if new < budget:
+                pause()   # never analyse photos at the same time as a live search
+                if vision.memory_tight() and (memory.trim() or 0) >= vision.SOFT_LIMIT_MB:
+                    log.warning("scan: memory tight (rss=%sMB), deferring remaining photos", vision.rss_mb())
+                    budget = new
             if new >= budget:
                 l["feat"] = f
                 continue
             new += 1
             f = get(l["image"], want_clip=want_clip)
+            if new % 10 == 0:
+                memory.trim()
         l["feat"] = f
+    if new:
+        memory.trim()
     return new
 
 

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import db, filters, images, product_import as pi, tagger, taxonomy, vision
+from . import db, filters, images, memory, product_import as pi, tagger, taxonomy, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -57,6 +57,10 @@ def query_features(upload=None, url=None):
     data = upload if upload else fetch_user_image(url)
     try:
         return vision.features(data)
+    except vision.ImageError as e:
+        raise SearchError(str(e))
+    except MemoryError:
+        raise SearchError("The free server is short on memory right now; try again in a minute.")
     except Exception:
         raise SearchError("Couldn't read that image (use a JPEG, PNG or WebP under 6 MB).")
 
@@ -228,6 +232,9 @@ def select_lane(items, plan, quota, seen):
 
 def _feat(url):
     # two polite lanes per image CDN (thumbnails only; listing pages stay one-at-a-time per host)
+    if vision.memory_tight():   # never push a nearly-full instance over the edge for one more thumbnail
+        f = images.cached(url)
+        return f if f and f.get("emb") is not None else None
     return images.features_for(url, gap=LIVE_IMG_GAP, timeout=8, lane=1 + (sum(map(ord, url)) % 2))
 
 
@@ -251,15 +258,15 @@ def live_busy():
 def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, limit=LIVE_MAX):
     if not LIVE_LOCK.acquire(timeout=budget):
         raise SearchError("Another live search is running on this small free server; try again in a few seconds.")
-    if vision.memory_tight():
-        LIVE_LOCK.release()
-        raise SearchError("The free server is busy scanning right now; try again in a minute or use 'Indexed only'.")
+    memory.search_started()   # background scan pauses its photo analysis until we're done + cooldown
     try:
+        if vision.memory_tight() and (memory.trim() or 0) >= vision.SOFT_LIMIT_MB:
+            raise SearchError("The free server is busy scanning right now; try again in a minute or use 'Indexed only'.")
         return _live_candidates(qf, plan, budget, run, feat, limit)
     finally:
         LIVE_LOCK.release()
-        import gc
-        gc.collect()
+        memory.search_finished()
+        memory.trim()
 
 
 def _live_candidates(qf, plan, budget, run, feat, limit):
@@ -414,6 +421,8 @@ def add_ref(wid, source, data=None, url=None):
         data = fetch_user_image(url)
     try:
         f = vision.features(data)
+    except vision.ImageError as e:
+        raise SearchError(str(e))
     except Exception:
         raise SearchError("Couldn't read that image.")
     with db.conn() as c:

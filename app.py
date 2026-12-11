@@ -4,6 +4,9 @@ from functools import wraps
 
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for)
 
+from dealsniper import memory
+memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
+
 from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, tagger, vision
 from dealsniper.sources import STATUS, ebay_enabled
 
@@ -82,7 +85,11 @@ def vclass(v):
 
 def run_scan(w):
     with SCAN_LOCK:
-        return scan.run_watch(w)
+        try:
+            return scan.run_watch(w)
+        finally:
+            scan.STAGE["s"] = "idle"
+            memory.trim()
 
 
 def start_scan(w):
@@ -324,10 +331,20 @@ def visual_search():
             v["err"] = ("Live marketplace search is limited to 12 per hour; try 'Indexed only' or come back later."
                         if live else "Search limit reached for this hour. Please try again later.")
         else:
+            memory.search_started()   # background scan holds off photo analysis meanwhile
             try:
                 v.update(run_visual_search(request.form, request.files.get("photo"), live))
             except search.SearchError as e:
                 v["err"] = str(e)
+            except MemoryError:
+                app.logger.error("visual search: out of memory (rss=%sMB)", vision.rss_mb())
+                v["err"] = "The free server ran short on memory for that search; please try again in a minute."
+            except Exception:   # never 500 (or take the worker down) on one odd photo or page
+                app.logger.exception("visual search failed")
+                v["err"] = "Something went wrong analysing that image; please try another photo or link."
+            finally:
+                memory.search_finished()
+                memory.trim()
     return render_template("search.html", form=request.form, **v)
 
 
@@ -335,6 +352,7 @@ def run_visual_search(form, up, live):
     import base64
     data = up.read() if up and up.filename else None
     qf, product, img_url = search.resolve_query(upload=data, url=form.get("image_url"))
+    data = None   # drop the raw upload (up to 7 MB) before the live search allocates more
     show_fakes = bool(form.get("show_fakes"))
     tags = tagger.tag(qf.get("emb"))
     plan = search.plan_live(tags, form.get("hint", ""), product)
@@ -367,12 +385,23 @@ def api_search():
     live = str(request.values.get("live") or j.get("live") or "") in ("1", "true", "yes")
     if live and limited("live_search"):
         return jsonify({"error": "live search rate limited (12/hour)"}), 429
+    memory.search_started()
     try:
-        up = request.files.get("photo")
-        qf, product, _ = search.resolve_query(upload=up.read() if up and up.filename else None,
-                                              url=request.form.get("image_url") or j.get("image_url"))
+        return _api_search(j, live)
     except search.SearchError as e:
         return jsonify({"error": str(e)}), 400
+    except Exception:
+        app.logger.exception("api search failed")
+        return jsonify({"error": "internal error analysing that image"}), 500
+    finally:
+        memory.search_finished()
+        memory.trim()
+
+
+def _api_search(j, live):
+    up = request.files.get("photo")
+    qf, product, _ = search.resolve_query(upload=up.read() if up and up.filename else None,
+                                          url=request.form.get("image_url") or j.get("image_url"))
     k = min(30, request.args.get("k", 12, type=int))
     tags = tagger.tag(qf.get("emb"))
     plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
@@ -455,18 +484,18 @@ def healthz():
     return jsonify({"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
                     "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
                     "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
-                    "listings": n, "scanning": sorted(_running)}), (200 if dbok else 503)
+                    "listings": n, "scanning": sorted(_running), "search_active": memory.search_active()}), (200 if dbok else 503)
 
 
 def _inline_poller():
     """DS_INLINE_POLLER=1 runs the poller inside the web process (Render free has no workers)."""
     import poller
-    time.sleep(20)
+    time.sleep(int(os.environ.get("DS_POLLER_START_DELAY", "60")))   # let the boot (and any first search) settle
     while True:
         try:
             for w in db.get_watches(enabled_only=True):
-                while search.live_busy():   # don't stack a scan on top of a live search (512 MB)
-                    time.sleep(5)
+                # don't stack a scan on top of a live search, or start one before RAM settles (512 MB)
+                memory.wait_until_settled(max_wait=600)
                 if poller.due(w, time.time()) and w["id"] not in _running:
                     _running.add(w["id"])
                     try:
@@ -483,10 +512,10 @@ def _mem_sampler():
     last = 0
     while True:
         r = vision.rss_mb() or 0
-        if r >= 360 and (r - last >= 15 or r < last - 15):
+        if r >= 300 and (r - last >= 15 or r < last - 15):
             app.logger.warning("rss=%sMB stage=%s threads=%s", r, scan.STAGE["s"], threading.active_count())
             last = r
-        time.sleep(1)
+        time.sleep(0.5)
 
 
 threading.Thread(target=_mem_sampler, daemon=True).start()
