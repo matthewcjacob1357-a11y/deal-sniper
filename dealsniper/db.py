@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS listings (
   condition TEXT, size TEXT, comp INTEGER DEFAULT 1, url TEXT, image TEXT, seller TEXT, location TEXT,
   listed_at TEXT, first_seen REAL, last_seen REAL, ok INTEGER, reason TEXT, last_price REAL,
   score REAL, math TEXT, alerted INTEGER DEFAULT 0,
-  auth_score REAL, verdict TEXT, reasons TEXT, ref_sim REAL,
+  auth_score REAL, verdict TEXT, reasons TEXT, ref_sim REAL, gender TEXT,
   PRIMARY KEY (watch_id, id));
 CREATE INDEX IF NOT EXISTS ix_listings_score ON listings(watch_id, score);
 CREATE TABLE IF NOT EXISTS images (
@@ -151,6 +151,15 @@ def schema():
 def init():
     with _init_lock, conn() as c:
         c.executescript(schema())
+        _migrate(c)
+
+
+def _migrate(c):
+    """Columns added after the first deploy (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
+    if IS_PG:
+        c.execute("ALTER TABLE listings ADD COLUMN IF NOT EXISTS gender TEXT")
+    elif not any(r["name"] == "gender" for r in c.execute("PRAGMA table_info(listings)").fetchall()):
+        c.execute("ALTER TABLE listings ADD COLUMN gender TEXT")
 
 
 def watch_dict(row):

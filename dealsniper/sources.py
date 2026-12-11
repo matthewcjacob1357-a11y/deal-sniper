@@ -41,6 +41,7 @@ def parse_grailed(html):
                 "image": img, "seller": (h.get("user") or {}).get("username") or "",
                 "location": h.get("location") or "", "listed_at": h.get("created_at") or "",
                 "size": str(h.get("size") or ""), "extra": h.get("category_path") or "",
+                "gender": str(h.get("department") or ""),    # 'menswear' | 'womenswear'
             })
     return out
 
@@ -89,6 +90,7 @@ def parse_poshmark(html):
             "location": "", "listed_at": x.get("created_at") or "",
             "size": str((x.get("size_obj") or {}).get("display") or x.get("size") or ""),
             "extra": (x.get("description") or "")[:300],
+            "gender": str(((x.get("catalog") or {}).get("department_obj") or {}).get("display") or ""),   # Men | Women | Kids
         })
     return out
 
@@ -338,6 +340,7 @@ def parse_2ndstreet(html):
             l["title"] = " ".join(x for x in parts if x)
         l["location"] = "US"
         l["seller"] = "2nd STREET USA"
+        l["gender"] = l.get("extra") or ""    # product type: "Clothing - Men's Bottoms - Pants"
     return out
 
 

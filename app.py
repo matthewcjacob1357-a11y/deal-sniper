@@ -1,13 +1,14 @@
 """Deal Sniper web app: public, read-mostly, rate-limited by IP hash."""
 import hashlib, json, os, secrets, threading, time
 from functools import wraps
+from urllib.parse import urlencode
 
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for)
 
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, tagger, taxonomy, vision
+from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, sorting, tagger, taxonomy, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -56,13 +57,29 @@ def admin(f):
 def ctx():
     def sort_header(key, label=None):
         return sorting.header(key, *sorting.parse(request.args), request.path, request.args, label)
+    def href(**over):
+        """Current page + current query args, with some overridden (value None/'' drops the arg)."""
+        params = [(k, v) for k, v in request.args.items(multi=True) if k not in over]
+        params += [(k, v) for k, v in over.items() if v not in (None, "")]
+        return request.path + ("?" + urlencode(params) if params else "")
+
+    def keep_args():
+        """Hidden-input pairs: every current arg except the gender/size facets (the form re-supplies those)."""
+        return [(k, v) for k, v in request.args.items(multi=True) if k not in ("gender", "size", "strict", "unk")]
     return {"is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
-            "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION}
+            "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
+            "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
+            "size_suggestions": facets.SIZE_SUGGESTIONS}
 
 
 @app.template_filter("money")
 def money(v):
     return "—" if v is None else f"${v:,.0f}"
+
+
+@app.template_filter("glabel")
+def glabel(g):
+    return {"mens": "Men's", "womens": "Women's", "unisex": "Unisex"}.get(g, "")
 
 
 @app.template_filter("pct")
@@ -128,7 +145,8 @@ def logout():
 @app.route("/")
 def index():
     niche = request.args.get("niche")
-    deals = scan.top_deals(None, limit=150)
+    f = facets.parse_args(request.args)
+    deals = scan.top_deals(None, limit=400 if facets.active(f) else 150)
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
@@ -136,6 +154,7 @@ def index():
     platform = request.args.get("platform")
     if platform:
         deals = [d for d in deals if d["platform"] == platform]
+    deals = facets.apply(deals, f)[:150]
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
@@ -160,6 +179,7 @@ def watch(wid):
     for r in rows:
         r["math"] = json.loads(r["math"] or "{}")
         r["reasons"] = json.loads(r["reasons"] or "[]")
+    rows = facets.apply(rows, facets.parse_args(request.args))   # ?gender= & ?size= (both tabs)
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
@@ -344,6 +364,9 @@ def ref_img(rid):
 def visual_search():
     v = {"results": None, "err": None, "qthumb": None, "mode": None, "plan": None, "info": None, "product": None,
          "prefill": None, "tags": None, "live": None, "n_indexed": 0}
+    f = facets.parse_args(request.values)
+    sort, sdir = sorting.parse_search(request.values)
+    v["f"], v["sort"], v["sdir"] = f, sort, sdir
     if request.method == "POST":
         live = request.form.get("mode", "live") != "indexed"
         if limited("search") or (live and limited("live_search")):
@@ -352,7 +375,7 @@ def visual_search():
         else:
             memory.search_started()   # background scan holds off photo analysis meanwhile
             try:
-                v.update(run_visual_search(request.form, request.files.get("photo"), live))
+                v.update(run_visual_search(request.form, request.files.get("photo"), live, f, sort, sdir))
             except search.SearchError as e:
                 v["err"] = str(e)
             except MemoryError:
@@ -367,7 +390,7 @@ def visual_search():
     return render_template("search.html", form=request.form, **v)
 
 
-def run_visual_search(form, up, live):
+def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
     import base64
     data = up.read() if up and up.filename else None
     qf, product, img_url = search.resolve_query(upload=data, url=form.get("image_url"))
@@ -375,7 +398,11 @@ def run_visual_search(form, up, live):
     show_fakes = bool(form.get("show_fakes"))
     tags = tagger.tag(qf.get("emb"))
     plan = search.plan_live(tags, form.get("hint", ""), product)
+    f = f or facets.parse_args({})
+    plan["facets"] = f if facets.active(f) else None     # live sources drop non-matching gender/size before photos are fetched
     icands = search.indexed_candidates(include_quarantined=show_fakes)
+    if facets.active(f):
+        icands = [c for c in icands if facets.row_ok(c, f)]
     indexed = search.rank_live(qf, icands, plan, show_fakes=True) if plan.get("category") else search.rank(qf, icands)
     out = {"qthumb": "data:image/jpeg;base64," + base64.b64encode(qf["thumb"]).decode(), "tags": tags, "plan": plan,
            "product": product, "n_indexed": len(indexed),
@@ -391,6 +418,7 @@ def run_visual_search(form, up, live):
         out["results"] = indexed
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
+    out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
     token = search.save_search_ref(qf, img_url)
     out["prefill"] = search.watch_prefill(plan, product, token)
     return out
@@ -424,14 +452,25 @@ def _api_search(j, live):
     k = min(30, request.args.get("k", 12, type=int))
     tags = tagger.tag(qf.get("emb"))
     plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
+    f = facets.parse_args({**{k: j.get(k) for k in ("gender", "size", "strict", "unk") if j.get(k) is not None},
+                           **request.values.to_dict()})
+    sort, sdir = sorting.parse_search({"sort": request.values.get("sort") or j.get("sort"),
+                                       "dir": request.values.get("dir") or j.get("dir")})
+    plan["facets"] = f if facets.active(f) else None
     icands = search.indexed_candidates()
+    if facets.active(f):
+        icands = [c for c in icands if facets.row_ok(c, f)]
     res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
     if live and plan["queries"]:
         cands, info = search.live_candidates(qf, plan)
         res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
                                    brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
-    keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live")
+    res = sorting.sort_search(facets.annotate(res), sort, sdir)
+    keep = ("platform", "title", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
+            "gender", "size")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
+                    "sort": sort, "dir": sdir, "filters": {"gender": f["gender"] or None, "size": f["size"] or None},
+                    "count": len(res),
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
 
@@ -460,13 +499,17 @@ def settings():
 
 @app.route("/feed.json")
 def feed():
-    rows = scan.top_deals(request.args.get("watch", type=int), limit=min(100, request.args.get("limit", 50, type=int)),
+    f = facets.parse_args(request.args)
+    limit = min(100, request.args.get("limit", 50, type=int))
+    rows = scan.top_deals(request.args.get("watch", type=int), limit=400 if facets.active(f) else limit,
                           min_score=request.args.get("min_score", 0, type=float))
+    rows = facets.apply(rows, f)[:limit]
     sort, sdir = sorting.parse(request.args)
     rows = sorting.sort_rows(rows, sort, sdir)
-    keep = ("watch", "platform", "title", "price", "shipping", "condition", "size", "url", "image", "location",
+    keep = ("watch", "platform", "title", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
             "first_seen", "score", "math", "verdict", "auth_score", "reasons")
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir,
+                    "filters": {"gender": f["gender"] or None, "size": f["size"] or None},
                     "deals": [{k: r.get(k) for k in keep} for r in rows]})
 
 

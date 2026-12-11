@@ -96,15 +96,9 @@ def norm_sizes(text):
 
 
 def size_match(listing, wanted):
-    """None = size unknown, True/False otherwise. wanted: comma list ('42, 43, 9, M')."""
-    want = {w.strip().upper() for w in (wanted or "").split(",") if w.strip()}
-    if not want:
-        return True
-    have = {s.upper() for s in norm_sizes(listing.get("size") or "")} or \
-           {s.upper() for s in norm_sizes(listing.get("title") or "")}
-    if not have:
-        return None
-    return bool(have & want)
+    """None = size unknown, True/False otherwise. wanted: comma list ('42, 43, US 9, M'). See facets.size_match."""
+    from .facets import size_match as _size_match
+    return _size_match(listing, wanted)
 
 
 # ---------------------------------------------------------------- classify

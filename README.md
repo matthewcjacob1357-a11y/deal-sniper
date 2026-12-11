@@ -39,3 +39,10 @@ Deal Sniper honours robots.txt, keeps a 3-second gap per host, uses an identifyi
 
 ## Deploy
 `render.yaml` sets up a free web service running one gunicorn worker with two threads, which fits in 512 MB. The inline poller scans watches on schedule.
+
+
+## Gender / size filters and image-search sorting
+* `gender=mens|womens|unisex` (empty = all) and `size=M, L | 42 | US 9` (comma-separated) work on `/`, `/feed.json`, `/watch/<id>` (both tabs), `/search` and `/api/search`. `strict=1` hides listings with no gender info, `unk=1` keeps listings that show no size.
+* Gender comes from explicit wording in the title (English, Japanese, Korean) > the platform's department/category (Grailed `department`, Poshmark department, 2nd Street product type) > URL path > women's-only garment words > Grailed default (mens). Men's/Women's include unisex (and unknown, unless `strict`).
+* Sizes: letters (XS-3XL, OS), EU/US/IT/JP/UK shoe + clothing sizes and waist sizes; a number counts only when it is a size field or marked as a size in a title (never `$42`, years, season codes). No guessed EU<->US conversions: `US 9` matches `US 9` or a bare `9`.
+* `/search` sorts by Match (`sim`), Price, Authenticity (`auth_score`) or Marketplace (`platform`) with `sort=` / `dir=` (form or API) and instantly in the browser; client-side sort and filters never re-run the search.

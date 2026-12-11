@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import db, filters, images, memory, product_import as pi, tagger, taxonomy, vision
+from . import db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -105,7 +105,7 @@ def resolve_query(upload=None, url=None):
 def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
-         "l.verdict, l.auth_score, l.reasons, l.score, i.emb, i.phash, i.dhash, i.color "
+         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.condition, i.emb, i.phash, i.dhash, i.color "
          "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ?")
     with db.conn() as c:
         rows = c.execute(q, (since,)).fetchall()
@@ -243,6 +243,8 @@ def select_lane(items, plan, quota, seen):
     lane = []
     for l in items:
         if l["id"] in seen or not l.get("image") or live_noise(l):
+            continue
+        if plan.get("facets") and not facets.row_ok(l, plan["facets"]):   # gender / size filter chosen on the form
             continue
         seen.add(l["id"])
         lane.append(l)

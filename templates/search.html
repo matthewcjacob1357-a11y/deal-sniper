@@ -1,10 +1,18 @@
 {% extends "base.html" %}{% block body %}
+<style>.sortbtn{background:none;border:0;color:inherit;font:inherit;text-transform:inherit;cursor:pointer;padding:0;white-space:nowrap}.sortbtn.pill{padding:1px 9px;border:1px solid var(--line);color:var(--mut)}.sortbtn.on{color:var(--acc);font-weight:700}.sortbtn.pill.on{border-color:var(--acc)}.sortbtn .arr{opacity:.55;font-size:11px}.sortbtn.on .arr{opacity:1}</style>
 <form method="post" enctype="multipart/form-data" class="card" id="vs"><b style="font-size:18px">Visual search: any clothing item</b>
 <p class="mut">Upload a photo, or paste an image link or an official product page link. <b>Live marketplace search</b> works for any brand: Deal Sniper works out what the item is from the photo (zero-shot CLIP tags: garment, colour, material, likely brand), searches Grailed, Poshmark, 2nd Street USA, Yahoo! Auctions Japan, Rakuma (JP), Bunjang Global (KR) and VSP Consignment (CA), then reranks the listing photos by visual similarity (CLIP + colour + perceptual hash). Strong matches from the {{ 'already-indexed' }} watch listings are mixed in.{% if not clip %} <b class="warn">CLIP model not loaded: colour + hash only, no auto-detection.</b>{% endif %}</p>
 <div class="grid"><div><label>Photo</label><input type="file" name="photo" accept="image/*"></div>
 <div><label>…or image / product page link</label><input name="image_url" value="{{ form.image_url or '' }}" placeholder="https://… (photo or brand product page)"></div>
 <div><label>Brand / keyword hint (optional, sharpens live search)</label><input name="hint" value="{{ form.hint or '' }}" placeholder="e.g. Stone Island jacket, Prada loafers, Bottega coat"></div>
 <div><label>Mode</label><select name="mode"><option value="live" {{ 'selected' if form.mode != 'indexed' }}>Live marketplace + indexed (~10–20 s)</option><option value="indexed" {{ 'selected' if form.mode == 'indexed' }}>Indexed only (instant)</option></select></div></div>
+<div class="grid" style="margin-top:6px">
+<div><label for="vs-gender">Gender</label><select id="vs-gender" name="gender"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if f.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
+<div><label for="vs-size">Size <span class="mut">(e.g. M, L · 42 · US 9)</span></label><input id="vs-size" name="size" value="{{ f.size }}" list="size-list" placeholder="any size" autocomplete="off"></div></div>
+<datalist id="size-list">{% for s in size_suggestions %}<option value="{{ s }}">{% endfor %}</datalist>
+<input type="hidden" name="sort" id="vs-sort" value="{{ sort }}"><input type="hidden" name="dir" id="vs-dir" value="{{ sdir }}">
+<label style="margin-top:8px"><input type="checkbox" name="strict" value="1" style="width:auto" {{ 'checked' if f.strict }}> only listings that state the gender (hide ones with no gender info)</label>
+<label><input type="checkbox" name="unk" value="1" style="width:auto" {{ 'checked' if f.unk }}> keep listings that show no size (Yahoo JP, Rakuma, Bunjang and VSP often don't)</label>
 <label style="margin-top:8px"><input type="checkbox" name="show_fakes" style="width:auto" {{ 'checked' if form.show_fakes }}> include quarantined / replica-worded listings (useful to find fake rings that reuse a photo)</label>
 <p><button class="btn" id="go">Search</button> <span class="mut" id="wait" style="display:none">Searching marketplaces and comparing photos… this takes 10–20 seconds on the free server.</span></p></form>
 <script>document.getElementById('vs').addEventListener('submit',function(){document.getElementById('go').disabled=true;document.getElementById('wait').style.display='inline'})</script>
@@ -20,8 +28,57 @@
 {% if prefill %}<form method="get" action="{{ url_for('new_watch') }}" style="margin-top:8px">{% for k,v in prefill.items() %}{% if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
 <button class="btn sec">👁 Watch this item</button> <span class="mut">pre-fills a new watch with {{ prefill.name }}{% if prefill.poshmark_brand %}, {{ prefill.poshmark_brand }}{% endif %} and this photo as its reference</span></form>{% endif %}
 </div></div>
-<table style="margin-top:10px"><tr><th></th><th>Listing</th><th>Price</th><th>Similarity</th><th>Authenticity</th></tr>
-{% for r in results %}<tr><td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
-<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span> · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.live %} · <span class="pill on">live</span>{% else %} · <span class="pill">indexed</span>{% endif %}</span></td><td>{{ r.price|money }}</td>
+<div id="rbar" class="rbar" style="margin-top:12px;display:flex;gap:12px;flex-wrap:wrap;align-items:end">
+<div><label for="c-gender">Gender</label><select id="c-gender" style="width:130px"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if f.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
+<div><label for="c-size">Size</label><input id="c-size" value="{{ f.size }}" list="size-list" placeholder="any size" style="width:170px" autocomplete="off"></div>
+<label style="margin:0 0 8px"><input type="checkbox" id="c-unk" style="width:auto" {{ 'checked' if f.unk }}> keep no-size</label>
+<label style="margin:0 0 8px"><input type="checkbox" id="c-strict" style="width:auto" {{ 'checked' if f.strict }}> stated gender only</label>
+<div style="margin-bottom:8px"><span class="mut">Sort:</span>
+{% for k, lbl in (('sim','Match'),('price','Price'),('auth_score','Authenticity'),('platform','Marketplace')) %}<button type="button" class="sortbtn pill" data-sort="{{ k }}" data-default="{{ sort_defaults[k] }}">{{ lbl }} <span class="arr">↕</span></button> {% endfor %}</div>
+<div style="margin-bottom:8px" class="mut" id="rcount" aria-live="polite">Showing {{ results|length }} of {{ results|length }} results</div></div>
+<p class="mut" style="margin:0 0 6px;font-size:12px">Sorting and the gender / size filters here apply instantly to the results already on this page (no new search). To widen beyond what this search returned, change the filters in the form above and search again.</p>
+<table style="margin-top:6px" id="rtable"><thead><tr><th></th><th><button type="button" class="sortbtn" data-sort="platform" data-default="asc">Listing / marketplace <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="price" data-default="asc">Price <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="sim" data-default="desc">Similarity <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="auth_score" data-default="desc">Authenticity <span class="arr">↕</span></button></th></tr></thead><tbody id="rows">
+{% for r in results %}<tr class="res" data-sim="{{ (r.sim*100)|round(1) }}" data-price="{{ r.price if r.price is not none else '' }}" data-auth="{{ r.auth_score if r.auth_score is not none else '' }}" data-platform="{{ r.platform|lower }}" data-gender="{{ r.gender }}" data-size="{{ r.size_attr }}" data-i="{{ loop.index0 }}"><td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
+<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span> · {{ r.condition }}{% if r.gender in ('mens','womens','unisex') %} · {{ r.gender|glabel }}{% endif %}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.live %} · <span class="pill on">live</span>{% else %} · <span class="pill">indexed</span>{% endif %}</span></td><td>{{ r.price|money }}</td>
 <td><b>{{ (r.sim*100)|round|int }}</b><br><span class="mut">{% for k,v in r.parts.items() %}{{ k }} {{ '%.2f'|format(v) }} {% endfor %}</span></td><td style="max-width:300px">{% include "_badges.html" %}</td></tr>
-{% else %}<tr><td colspan="5" class="mut">No matches yet. Try a brand or keyword hint.</td></tr>{% endfor %}</table></div>{% endif %}{% endblock %}
+{% else %}<tr><td colspan="5" class="mut">No matches yet. Try a brand or keyword hint{% if f.gender or f.size %}, or loosen the gender / size filter{% endif %}.</td></tr>{% endfor %}</tbody>
+<tbody id="none" style="display:none"><tr><td colspan="5" class="mut">No results match this gender / size. Clear a filter above.</td></tr></tbody>
+</table></div>
+<script>
+(function(){
+var tb=document.getElementById('rows'); if(!tb) return;
+var rows=[].slice.call(tb.querySelectorAll('tr.res')), none=document.getElementById('none'), cnt=document.getElementById('rcount');
+var st={key:{{ sort|tojson }}, dir:{{ sdir|tojson }}};
+var ALIAS={'2xl':'xxl','xxxl':'3xl','one size':'os','onesize':'os','free':'os','free size':'os','small':'s','medium':'m','large':'l'};
+var SYS=/^(eu|it|fr|us|uk|jp|au|de|kr|w)\s*[:.\-]?\s*([0-9]{1,2}(?:\.5)?)$/;
+function parseWanted(t){var out=[];(t||'').toLowerCase().split(/[,;、]+/).forEach(function(p){p=p.trim();if(!p)return;
+ p=ALIAS[p]||p;var m=p.match(SYS);if(m){out.push([m[1],m[2]]);return}
+ m=p.match(/^([0-9]{1,2}(?:\.[05])?)\s*(eu|it|us|uk|jp|fr)$/);if(m){out.push([m[2],m[1]]);return}
+ m=p.match(/^([0-9]{2}(?:\.[05])?)\s*cm$/);if(m){out.push(['cm',m[1]]);return}
+ m=p.match(/^([0-9]{1,2}(?:\.[05])?)$/);if(m){out.push(['',String(parseFloat(m[1]))]);return}
+ p.split(/[\s\/]+/).forEach(function(q){q=ALIAS[q]||q;if(/^(xxxs|xxs|xs|s|m|l|xl|xxl|3xl|4xl|os)$/.test(q))out.push(['',q])})});return out}
+function sizeOk(attr,want){var have=(attr||'').split(' ').filter(Boolean);if(!have.length)return null;
+ return want.some(function(w){return have.some(function(h){var i=h.indexOf(':'),hs=i<0?'':h.slice(0,i),hv=i<0?h:h.slice(i+1);return hv===w[1]&&(!w[0]||!hs||w[0]===hs)})})}
+function gOk(g,w,strict){if(!w)return true;if(w==='unisex')return g==='unisex';return g===w||g==='unisex'||(g==='unknown'&&!strict)}
+function val(r,k){var v=k==='platform'?r.dataset.platform:parseFloat(r.dataset[k==='auth_score'?'auth':k]);return (v===''||v!==v)?null:v}
+function sortRows(){var k=st.key,d=st.dir==='desc'?-1:1;
+ var list=rows.slice().sort(function(a,b){var x=val(a,k),y=val(b,k);if(x===null&&y===null)return 0;if(x===null)return 1;if(y===null)return -1;
+  var c=(typeof x==='string')?x.localeCompare(y):x-y;return c?c*d:(parseFloat(b.dataset.sim)-parseFloat(a.dataset.sim))});
+ list.forEach(function(r){tb.appendChild(r)});
+ [].forEach.call(document.querySelectorAll('.sortbtn'),function(b){var on=b.dataset.sort===k;b.classList.toggle('on',on);
+  b.setAttribute('aria-pressed',on);b.querySelector('.arr').textContent=on?(st.dir==='asc'?'▲':'▼'):'↕';
+  if(b.parentNode.tagName==='TH')b.parentNode.setAttribute('aria-sort',on?(st.dir==='asc'?'ascending':'descending'):'none')});
+ var a=document.getElementById('vs-sort'),b2=document.getElementById('vs-dir');if(a){a.value=k;b2.value=st.dir}}
+function filt(){var g=document.getElementById('c-gender').value,want=parseWanted(document.getElementById('c-size').value),
+ unk=document.getElementById('c-unk').checked,strict=document.getElementById('c-strict').checked,n=0,hid=0;
+ rows.forEach(function(r){var ok=gOk(r.dataset.gender,g,strict),sz=true;
+  if(ok&&want.length){var m=sizeOk(r.dataset.size,want);sz=(m===null)?unk:m;if(m===null&&!unk&&sz===false)hid++}
+  var show=ok&&sz;r.style.display=show?'':'none';if(show)n++});
+ none.style.display=(rows.length&&!n)?'':'none';
+ cnt.textContent='Showing '+n+' of '+rows.length+' results'+(hid?' · '+hid+' hidden: size not listed':'')}
+document.querySelectorAll('.sortbtn').forEach(function(b){b.addEventListener('click',function(){
+ if(st.key===b.dataset.sort)st.dir=st.dir==='asc'?'desc':'asc';else{st.key=b.dataset.sort;st.dir=b.dataset.default}sortRows()})});
+['c-gender','c-size','c-unk','c-strict'].forEach(function(id){var e=document.getElementById(id);e.addEventListener('input',filt);e.addEventListener('change',filt)});
+sortRows();filt();
+})();
+</script>{% endif %}{% endblock %}

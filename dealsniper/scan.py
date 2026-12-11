@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, authenticity, db, filters, images, memory, scoring, vision
+from . import alerts, authenticity, db, facets, filters, images, memory, scoring, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -147,18 +147,18 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                           (l["feat"]["phash"], l["platform"], l.get("seller") or "", l["id"], l["image"], now))
             p = prev.get(l["id"])
             c.execute("""INSERT INTO listings(watch_id,id,platform,title,price,shipping,condition,size,comp,url,image,
-                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(watch_id,id) DO UPDATE SET price=excluded.price, shipping=excluded.shipping,
                        title=excluded.title, condition=excluded.condition, image=excluded.image,
                        last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
                        last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
-                       reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp""",
+                       reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp, gender=excluded.gender, size=excluded.size""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
                        l["condition"], l.get("size") or "", int(is_comp), l["url"],
                        l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
                        reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
-                       v["ref_sim"]))
+                       v["ref_sim"], facets.infer_gender(l)))
             l["_ok"], l["_comp"] = ok, is_comp
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))

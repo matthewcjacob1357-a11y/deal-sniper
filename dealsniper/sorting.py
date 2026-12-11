@@ -12,15 +12,52 @@ COLUMNS = {
 }
 
 
-def parse(args):
+# Image-search results (/search, /api/search): same UX, different columns.
+SEARCH_COLUMNS = {
+    "sim": ("Match", "desc"),
+    "price": ("Price", "asc"),
+    "auth_score": ("Authenticity", "desc"),
+    "platform": ("Marketplace", "asc"),
+}
+SEARCH_ALIASES = {"match": "sim", "similarity": "sim", "authenticity": "auth_score", "auth": "auth_score",
+                  "marketplace": "platform"}
+
+
+def parse(args, columns=COLUMNS):
     """Return (key, dir) from query args; (None, None) when no/unknown sort is requested."""
     key = (args.get("sort") or "").strip().lower()
-    if key not in COLUMNS:
+    if columns is SEARCH_COLUMNS:
+        key = SEARCH_ALIASES.get(key, key)
+    if key not in columns:
         return None, None
     d = (args.get("dir") or "").strip().lower()
     if d not in ("asc", "desc"):
-        d = COLUMNS[key][1]
+        d = columns[key][1]
     return key, d
+
+
+def parse_search(args):
+    """(key, dir) for image-search results; defaults to best match first."""
+    key, d = parse(args, SEARCH_COLUMNS)
+    return (key, d) if key else ("sim", "desc")
+
+
+def search_value(row, key):
+    if key == "platform":
+        return (row.get("platform") or "").strip().lower() or None
+    return _num(row.get({"sim": "sim", "price": "price", "auth_score": "auth_score"}.get(key, key)))
+
+
+def sort_search(rows, key, direction):
+    """Stable sort of image-search results; rows with a missing value (e.g. live results not yet
+    assessed have no authenticity score) always go last. Ties keep best-match order."""
+    rows = sorted(rows, key=lambda r: -(_num(r.get("sim")) or 0))
+    if key not in SEARCH_COLUMNS:
+        return rows
+    present = [r for r in rows if search_value(r, key) is not None]
+    missing = [r for r in rows if search_value(r, key) is None]
+    present.sort(key=lambda r: search_value(r, key), reverse=(direction == "desc"))
+    return present + missing
 
 
 def _num(v):
@@ -61,14 +98,14 @@ def sort_rows(rows, key, direction):
     return present + missing
 
 
-def header(key, cur_key, cur_dir, path, args, label=None):
+def header(key, cur_key, cur_dir, path, args, label=None, columns=COLUMNS):
     """Dict describing a sortable header: link (other params preserved), arrow, active flag."""
-    label = label or COLUMNS[key][0]
+    label = label or columns[key][0]
     active = key == cur_key
     if active:
         nxt = "desc" if cur_dir == "asc" else "asc"
     else:
-        nxt = COLUMNS[key][1]
+        nxt = columns[key][1]
     params = [(k, v) for k, v in args.items(multi=True) if k not in ("sort", "dir")] if hasattr(args, "items") else []
     params += [("sort", key), ("dir", nxt)]
     arrow = ("▲" if cur_dir == "asc" else "▼") if active else ""

@@ -1,0 +1,9 @@
+<form method="get" class="facets" action="{{ request.path }}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:8px">
+{% for k, v in keep_args() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<div><label for="f-gender">Gender</label><select id="f-gender" name="gender" style="width:130px"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if fc.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
+<div><label for="f-size">Size <span class="mut">(e.g. M, L · 42 · US 9)</span></label><input id="f-size" name="size" value="{{ fc.size }}" list="size-list" placeholder="any size" style="width:190px" autocomplete="off"></div>
+<label style="margin:0 0 8px"><input type="checkbox" name="strict" value="1" style="width:auto" {{ 'checked' if fc.strict }}> only listings that say the gender</label>
+<label style="margin:0 0 8px"><input type="checkbox" name="unk" value="1" style="width:auto" {{ 'checked' if fc.unk }}> keep listings with no size</label>
+<div><button class="btn sec">Apply</button>{% if fc.gender or fc.size %} <a class="mut" href="{{ href(gender=None, size=None, strict=None, unk=None) }}">clear</a>{% endif %}</div>
+<datalist id="size-list">{% for s in size_suggestions %}<option value="{{ s }}">{% endfor %}</datalist>
+</form>
