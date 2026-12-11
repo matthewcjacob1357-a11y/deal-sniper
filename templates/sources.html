@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}<div class="card"><b style="font-size:18px">Sources</b>
+<p class="mut">Only robots.txt-allowed public pages or official APIs, one request per host every few seconds. Blocked sources are never worked around.</p>
+<table><tr><th>Source</th><th>Status</th><th>Notes</th></tr>{% for k,(s,n) in status.items() %}<tr><td>{{ k }}</td>
+<td class="{{ 'good' if s.startswith('live') or (k=='ebay' and ebay) else 'warn' if s=='pending' else 'bad' }}">{{ 'live (API keys set)' if k=='ebay' and ebay else s }}</td><td>{{ n }}</td></tr>{% endfor %}</table></div>{% endblock %}

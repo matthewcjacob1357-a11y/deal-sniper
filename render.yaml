@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: deal-sniper
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /healthz
+    envVars:
+      - key: DS_INLINE_POLLER
+        value: "1"
+      - key: DS_ADMIN_PASSWORD
+        sync: false        # set in the dashboard; protects add/edit/scan/alert settings
+      - key: DS_SECRET_KEY
+        generateValue: true
+      - key: DISCORD_WEBHOOK_URL
+        sync: false
+      - key: EBAY_CLIENT_ID
+        sync: false
+      - key: EBAY_CLIENT_SECRET
+        sync: false

@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% block body %}
+<form method="post" class="card"><b style="font-size:18px">{{ 'Edit' if w.id else 'New' }} watch</b>
+<div class="grid"><div><label>Name</label><input name="name" value="{{ w.name or '' }}" required></div>
+<div><label>Niche</label><select name="niche">{% for n in ['footwear','outerwear','tops','bottoms','bags & accessories','other'] %}<option {{ 'selected' if w.niche==n }}>{{ n }}</option>{% endfor %}</select></div>
+<div><label>Search query (sent to keyword sources)</label><input name="query" value="{{ w.query or '' }}"></div>
+<div><label>Must include (comma = AND, | = OR)</label><input name="must_include" value="{{ w.must_include or '' }}" placeholder="macbook, air, m2"></div>
+<div><label>Exclude words (comma)</label><input name="exclude" value="{{ w.exclude or '' }}"></div>
+<div><label>Resell on (sets fee math)</label><select name="resell_platform">{% for k,f in fees.items() %}<option value="{{ k }}" {{ 'selected' if w.resell_platform==k }}>{{ f.label }}</option>{% endfor %}</select></div>
+<div><label>Your outbound shipping $</label><input name="ship_out" value="{{ w.ship_out or 0 }}"></div>
+<div><label>Inbound shipping if unknown $</label><input name="default_ship_in" value="{{ w.default_ship_in or 0 }}"></div>
+<div><label>Market value override $ (blank = use comps)</label><input name="market_override" value="{{ w.market_override or '' }}"></div>
+<div><label>Your sizes (comma: 42, 43, 9.5, M) — alerts only; comps use all sizes</label><input name="sizes" value="{{ w.sizes or '' }}"></div>
+<div><label>Import shipping $ (Yahoo JP via proxy)</label><input name="import_ship" value="{{ w.import_ship if w.import_ship is not none else 35 }}"></div>
+<div><label>Import duty % (Yahoo JP)</label><input name="import_duty" value="{{ ((w.import_duty if w.import_duty is not none else 0.15)*100)|round|int }}"></div>
+<div><label>Retail price $ (flags "new" listings under 35% of retail as likely fakes)</label><input name="retail" value="{{ w.retail or '' }}"></div>
+<div><label>Asking → sold haircut % (comps are asks; 85 = expect 85% of median ask)</label><input name="ask_to_sale" value="{{ ((w.ask_to_sale or 0.85)*100)|round|int }}"></div>
+<div><label>Max buy price $ (optional)</label><input name="max_price" value="{{ w.max_price or '' }}"></div>
+<div><label>Min % under market</label><input name="min_discount" value="{{ ((w.min_discount or 0.2)*100)|round|int }}"></div>
+<div><label>Min net profit $</label><input name="min_profit" value="{{ w.min_profit or 0 }}"></div>
+<div><label>Min confidence %</label><input name="min_confidence" value="{{ ((w.min_confidence or 0.45)*100)|round|int }}"></div>
+<div><label>Check every (minutes)</label><input name="interval_min" value="{{ w.interval_min or 10 }}"></div>
+<div><label><input type="checkbox" name="enabled" style="width:auto" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
+<label>Sources (JSON)</label><textarea name="sources" rows="6">{{ w.sources if w.sources is string else (w.sources|tojson(indent=1)) }}</textarea>
+<p class="mut">Examples: <code>{"grailed": {"paths": ["rick-owens/footwear"]}}</code> (designer or designer/category page) · <code>{"poshmark": {"brand": "Rick_Owens", "query": "geobasket"}}</code> · <code>{"yahoojp": {"query": "リックオウエンス ジオバスケット"}}</code> (Japanese keywords work best) · <code>{"ebay": {"category_ids": "11450"}}</code> (needs API keys)</p>
+<button class="btn">Save</button></form>{% endblock %}

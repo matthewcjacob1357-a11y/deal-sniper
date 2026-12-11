@@ -1,0 +1,9 @@
+dsvenv/
+__pycache__/
+*.pyc
+data/
+research/*.html
+research/*.json
+research/*.xml
+research/*.txt
+.pytest_cache/

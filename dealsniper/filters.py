@@ -1,0 +1,183 @@
+"""Noise filtering for fashion resale: the gap keyword-alert tools leave open.
+Every listing is classified before it can enter the comp pool or fire an alert."""
+import re
+
+# Accessory-only / partial / packaging listings (title).
+ACCESSORY = re.compile(
+    r"\b(box only|empty box|(?:original |og )?box (?:and|&) (?:papers|tags)(?: only)?|shoe ?box|"
+    r"dust ?bags?|dustbag|garment bag|shopping bag|gift bag|paper bag|tissue paper|hangers?|"
+    r"tags? only|receipt only|care card|authenticity card|"
+    r"(?:shoe ?)?laces?(?: only)?|insoles?|shoe trees?|sole protectors?|crep protect|"
+    r"keychains?|key ?chain|stickers?|decals?|posters?|lookbooks?|catalogs?|magazines?|"
+    r"(?:replacement|extra|spare) (?:strap|laces|buttons?|zippers?)|buttons? only|patch(?:es)? only|"
+    r"pins? only|cleaning kit|sample fabric|swatch)\b", re.I)
+
+# Clear "not a working/complete item" language.
+BROKEN = re.compile(
+    r"\b(for parts|as[- ]is|destroyed|unwearable|left (?:shoe|foot) only|right (?:shoe|foot) only|"
+    r"single shoe|one shoe|missing (?:left|right|one)|ripped apart|for repair)\b", re.I)
+
+# Flaws: still a real item, but condition (and confidence) drops.
+FLAW = re.compile(
+    r"\b(stain(?:s|ed)?|holes?|tears?|torn|rips?|ripped|pilling|pilled|fad(?:ed|ing)|"
+    r"discolou?r(?:ed|ation)|yellow(?:ed|ing)|cracked|peeling|sole separation|heel drag|"
+    r"needs (?:cleaning|repair)|thrashed|beat(?:er)?s?|flaws?|flawed|damaged?)\b", re.I)
+
+# Counterfeit language. Context-aware so colourways and real lines pass.
+FAKE = re.compile(
+    r"(\breps?\b|\b1:1\b|\bua\b|unauthori[sz]ed|\bdupe\b|\binspired\b|"
+    r"mirror (?:quality|grade|copy)|\bnot (?:authentic|genuine|real)\b|\bfake\b|\bbootleg\b|"
+    r"\blook ?alike\b|\bknock ?off\b|\b(?:pk|lj|og|top|g5|h12|m) ?batch\b|\bbatch\b|\bclone\b|"
+    r"\bcustom(?:ized)?\b(?= (?:tabi|gat|geobasket|ramone))|\bstyle\b(?= (?:sneakers?|shoes?|boots?|jacket))|"
+    r"\bifykyk\b|\bbudget (?:version|pair)\b|\breplica\b)", re.I)   # ifykyk = rep-community wink
+# "Replica" is a real Maison Margiela line (Replica GAT sneakers, fragrances).
+_MARGIELA = re.compile(r"margiela|\bmmm\b|\bmm6\b|マルジェラ", re.I)
+
+WANTED = re.compile(r"^\s*\[?\s*(iso|wtb|wtt|looking for|want(?:ed)? to buy|in search of|trade only)\b|"
+                    r"\b(wtb|iso)\b\s*[:\-]", re.I)
+
+KIDS = re.compile(r"\b(kids?|toddler|baby|infant|little (?:boy|girl|kid)|big kid|youth|grade school|\(gs\)|\btd\b)|キッズ|子供", re.I)
+
+# Several different model names in one title = keyword stuffing for search traffic.
+def keyword_stuffed(title, models=("alpha", "beta", "gamma", "theta", "zeta", "atom", "squamish", "ベータ", "シータ", "ガンマ", "スコーミッシュ"), limit=3):
+    t = (title or "").lower()
+    return sum(1 for m in models if m in t) >= limit
+
+
+RENTAL = re.compile(r"\b(rent(?:al)?|lease|deposit only|pre-?order|preorder|proxy service)\b", re.I)
+
+COND_MAP = [
+    (re.compile(r"\b(nwt|bnib|bnwt|brand new|new with tags|deadstock|\bds\b|unworn|never worn|新品|未使用)", re.I), "New"),
+    (re.compile(r"\b(like new|mint|worn once|worn twice|excellent|lnib|9/10|10/10|9\.5/10|美品)", re.I), "Like new"),
+    (re.compile(r"\b(good condition|gently used|lightly worn|8/10|7/10|great condition)\b", re.I), "Used - good"),
+    (re.compile(r"\b(fair|well worn|heavily worn|6/10|5/10)\b", re.I), "Used - fair"),
+]
+
+
+def parse_condition(text, declared="Not specified"):
+    if FLAW.search(text or ""):
+        return "Flawed"
+    if declared and declared != "Not specified":
+        return declared
+    for rx, label in COND_MAP:
+        if rx.search(text or ""):
+            return label
+    return "Not specified"
+
+
+def is_fake(text):
+    text = text or ""
+    hits = [m.group(0).lower() for m in FAKE.finditer(text)]
+    if not hits:
+        return False
+    if all(h == "replica" for h in hits) and _MARGIELA.search(text):
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- sizes
+_ALPHA = {"xxs": "XXS", "xs": "XS", "s": "S", "small": "S", "m": "M", "medium": "M", "l": "L", "large": "L",
+          "xl": "XL", "xxl": "XXL", "2xl": "XXL", "x-large": "XL", "x-small": "XS"}
+
+
+def norm_sizes(text):
+    """Pull size tokens out of a size field or title: '43', '10', '10.5', 'M', 'IT 48', '27cm'."""
+    t = (text or "").lower()
+    out = set()
+    for m in re.finditer(r"(?:\b(?:eu|it|fr|us|uk|size|sz|sze|mens|men'?s|w)\s*:?\s*)?(?<![/\d.])\b(\d{1,2}(?:\.5)?)\b(?![.\d])(?!\s*(?:/10|%|mm|cm|gb|oz|ml))", t):
+        n = float(m.group(1))
+        if 4 <= n <= 60:
+            out.add(m.group(1).rstrip("0").rstrip(".") if "." in m.group(1) else m.group(1))
+    for m in re.finditer(r"\b(\d{2}(?:\.5)?)\s*cm\b", t):  # JP shoe sizes -> keep as cm token
+        out.add(m.group(1) + "cm")
+    for m in re.finditer(r"\b(xxs|xs|s|m|l|xl|xxl|2xl|small|medium|large|x-large|x-small)\b", t):
+        out.add(_ALPHA[m.group(1)])
+    return out
+
+
+def size_match(listing, wanted):
+    """None = size unknown, True/False otherwise. wanted: comma list ('42, 43, 9, M')."""
+    want = {w.strip().upper() for w in (wanted or "").split(",") if w.strip()}
+    if not want:
+        return True
+    have = {s.upper() for s in norm_sizes(listing.get("size") or "")} or \
+           {s.upper() for s in norm_sizes(listing.get("title") or "")}
+    if not have:
+        return None
+    return bool(have & want)
+
+
+# ---------------------------------------------------------------- classify
+def _terms(s):
+    return [t.strip().lower() for t in (s or "").split(",") if t.strip()]
+
+
+def matches_terms(title, must_include):
+    """must_include: comma-separated groups, each group 'a|b' = any of. All groups required."""
+    t = (title or "").lower()
+    for grp in _terms(must_include):
+        if not any(alt.strip() and alt.strip() in t for alt in grp.split("|")):
+            return False
+    return True
+
+
+def classify(listing, watch):
+    """Return (ok, reason). reason is '' when ok. ok=False keeps it out of comps and alerts."""
+    title = listing.get("title") or ""
+    text = f"{title} {listing.get('extra') or ''}"
+    if (listing.get("price") or 0) <= 0:
+        return False, "no price"
+    if WANTED.search(title):
+        return False, "wanted/ISO post"
+    if not matches_terms(title, watch.get("must_include")):
+        return False, "not the item"
+    for neg in _terms(watch.get("exclude")):
+        if neg in title.lower():
+            return False, f"excluded term '{neg}'"
+    if is_fake(text):
+        return False, "replica/fake wording"
+    if BROKEN.search(title):
+        return False, "incomplete / for parts"
+    if ACCESSORY.search(title):
+        return False, "accessory / packaging only"
+    if RENTAL.search(title):
+        return False, "rental/pre-order/proxy"
+    if KIDS.search(text) and "kid" not in (watch.get("must_include") or "").lower():
+        return False, "kids' size"
+    if keyword_stuffed(title):
+        return False, "keyword-stuffed title"
+    return True, ""
+
+
+# ---------------------------------------------------------------- counterfeit clusters
+# Seen live on Poshmark (Arc'teryx Alpha SV, 2026-12-11): one seller with 7+ "NWT"
+# copies at $250, and 10+ different sellers posting the same templated title at
+# $269-$290 (retail ~$900). Keyword filters can't see this; batch-level checks can.
+def _sig(title):
+    t = re.sub(r"[\u2010-\u2015]", "-", (title or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+NEWISH = {"New", "New with tags", "New (boutique)", "Like new"}
+
+
+def suspect_flags(listings, retail=None, bulk_seller_min=3, template_min=3, fake_retail_ratio=0.35):
+    """Return {listing_id: reason} for listings that look like counterfeit stock."""
+    flags, by_seller, by_sig = {}, {}, {}
+    for l in listings:
+        if l.get("seller"):
+            by_seller.setdefault((l["platform"], l["seller"]), []).append(l)
+        by_sig.setdefault(_sig(l.get("title")), set()).add(l.get("seller") or l["id"])
+    for (_, seller), items in by_seller.items():
+        newish = [x for x in items if x.get("condition") in NEWISH]
+        if len(newish) >= bulk_seller_min:
+            for x in newish:
+                flags[x["id"]] = f"bulk 'new' stock from one seller ({len(newish)} listings)"
+    for l in listings:
+        if len(by_sig.get(_sig(l.get("title")), ())) >= template_min:
+            flags.setdefault(l["id"], "same templated title from 3+ sellers")
+        if re.search(r"[\u2011]", l.get("title") or ""):
+            flags.setdefault(l["id"], "machine-generated title (non-breaking hyphens)")
+        if retail and l.get("condition") in NEWISH and l["price"] < fake_retail_ratio * float(retail):
+            flags.setdefault(l["id"], f"'new' at under {int(fake_retail_ratio*100)}% of retail")
+    return flags

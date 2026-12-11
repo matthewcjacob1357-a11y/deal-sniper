@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<form method="post" class="card"><b style="font-size:18px">Alert destinations</b>
+<p class="mut">Alerts fire on a new listing (or a ≥5% price drop) that clears the watch's discount, profit and confidence bars. The first scan of a watch only builds its comp pool.</p>
+<label>Discord webhook URL {% if discord %}<span class="good">(set: {{ discord }})</span>{% endif %}</label><input name="discord_webhook" placeholder="https://discord.com/api/webhooks/… (type __clear__ to remove)">
+<label>Generic webhook URL (JSON POST — ntfy, Zapier, Make, Home Assistant…) {% if generic %}<span class="good">(set: {{ generic }})</span>{% endif %}</label><input name="generic_webhook" placeholder="https://…">
+<p><button class="btn">Save</button> <button class="btn sec" name="test" value="1">Save &amp; send test</button></p>
+<p class="mut">Pull instead of push: <a href="{{ url_for('feed') }}">/feed.json</a> (params: watch, min_score, limit).</p></form>
+<div class="card"><b>Fee table used for net profit</b><table>{% for k,f in fees.items() %}<tr><td>{{ k }}</td><td>{{ f.label }}</td></tr>{% endfor %}</table></div>{% endblock %}

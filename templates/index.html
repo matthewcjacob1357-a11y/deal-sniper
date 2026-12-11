@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><b>Watches</b> <span class="mut">— click to see comps, rejected noise and scan status</span><br>
+{% for w in watches %}<a class="pill {{ 'on' if w.enabled }}" href="{{ url_for('watch', wid=w.id) }}" style="margin:4px 4px 0 0">{{ w.name }} · {{ w.niche }} · {{ w.last_scan|ago }}{% if w.id in running %} · scanning…{% endif %}</a>{% endfor %}
+<div style="margin-top:8px" class="mut">Filter: <a href="{{ url_for('index') }}">all</a> · <a href="?niche=footwear">footwear</a> · <a href="?niche=outerwear">outerwear</a> · <a href="?niche=tops">tops</a> · <a href="?niche=bottoms">bottoms</a></div></div>
+<div class="card"><table><tr><th></th><th>Listing</th><th>Price</th><th>Market (comps)</th><th>Under market</th><th>Net flip</th><th>Conf.</th><th>Score</th></tr>
+{% for d in deals %}{% set m = d.math %}<tr>
+<td>{% if d.image %}<img class="th" src="{{ d.image }}" loading="lazy" alt="">{% endif %}</td>
+<td><a href="{{ d.url }}" target="_blank" rel="noopener">{{ d.title }}</a><br><span class="mut">{{ d.platform }} · {{ d.condition }}{% if d.size %} · size {{ d.size }}{% endif %}{% if m.import_cost %} · +{{ m.import_cost|money }} import{% endif %}{% if d.location %} · {{ d.location }}{% endif %} · {{ d.watch }}</span>
+{% if d.is_alert %} <span class="pill on">ALERT</span>{% endif %}</td>
+<td>{{ d.price|money }}{% if d.shipping %}<br><span class="mut">+{{ d.shipping|money }} ship</span>{% endif %}</td>
+<td>{{ m.market|money }} <span class="mut">(n={{ m.comps }})</span></td>
+<td class="{{ 'good' if m.discount and m.discount>=0.2 else 'mut' }}">{{ m.discount|pct }}</td>
+<td class="{{ 'good' if m.net_profit and m.net_profit>0 else 'bad' }}">{{ m.net_profit|money }}<br><span class="mut">{{ m.roi|pct }} ROI on {{ m.sell_on }}</span></td>
+<td>{{ m.confidence|pct }}</td><td class="score">{{ d.score }}</td></tr>
+{% else %}<tr><td colspan="8" class="mut">No scored listings yet. Open a watch and hit “Scan now”, or run <code>python poller.py --once --force</code>.</td></tr>{% endfor %}
+</table></div>{% endblock %}
