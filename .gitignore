@@ -7,3 +7,6 @@ research/*.json
 research/*.xml
 research/*.txt
 .pytest_cache/
+models/*.onnx
+.env
+*.db

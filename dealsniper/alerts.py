@@ -19,7 +19,7 @@ def mask(url):
     return (url[:28] + "…" + url[-4:]) if url and len(url) > 40 else ("set" if url else "")
 
 
-def discord_payload(watch, l, m):
+def discord_payload(watch, l, m, v=None):
     return {"username": "Deal Sniper", "embeds": [{
         "title": f"{l['title'][:200]}",
         "url": l["url"],
@@ -27,18 +27,20 @@ def discord_payload(watch, l, m):
                         f"({m['discount']*100:.0f}% under)\n"
                         f"Net flip on {m['sell_on']}: **${m['net_profit']:,.0f}** ({m['roi']*100:.0f}% ROI) · "
                         f"confidence {m['confidence']*100:.0f}% · score {m['score']}"),
-        "footer": {"text": f"Watch: {watch['name']} · {l.get('condition') or ''} · {l.get('location') or ''}"},
+        "footer": {"text": f"Watch: {watch['name']} · {l.get('condition') or ''} · "
+                           f"{(v or {}).get('verdict', '')} (authenticity {(v or {}).get('score', '?')}/100)"},
         **({"thumbnail": {"url": l["image"]}} if l.get("image") else {}),
     }]}
 
 
-def send(watch, listing, math):
+def send(watch, listing, math, verdict=None):
     sent = []
     discord = db.get_setting("discord_webhook") or os.environ.get("DISCORD_WEBHOOK_URL", "")
     hook = db.get_setting("generic_webhook") or os.environ.get("ALERT_WEBHOOK_URL", "")
     with db.conn() as c:
-        for ch, url, payload in (("discord", discord, discord_payload(watch, listing, math)),
-                                 ("webhook", hook, {"watch": watch["name"], "listing": listing, "math": math})):
+        for ch, url, payload in (("discord", discord, discord_payload(watch, listing, math, verdict)),
+                                 ("webhook", hook, {"watch": watch["name"], "listing": {k: v for k, v in listing.items() if k != "feat"},
+                                  "math": math, "authenticity": verdict})):
             if not url:
                 continue
             try:

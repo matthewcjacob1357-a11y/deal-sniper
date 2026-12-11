@@ -1,39 +1,154 @@
-import json, os, sqlite3, time
+"""DB layer: Postgres when DATABASE_URL is set (Neon free tier), else local SQLite.
+Callers use `with db.conn() as c: c.execute(sql_with_?_params, args)`; rows are dicts."""
+import json, os, sqlite3, threading, time
 
+URL = os.environ.get("DATABASE_URL", "").strip()
+IS_PG = URL.startswith("postgres")
 PATH = os.environ.get("DS_DB", os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "dealsniper.db"))
+_local = threading.local()
+_init_lock = threading.Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, niche TEXT, query TEXT,
-  must_include TEXT, exclude TEXT, sources TEXT, resell_platform TEXT DEFAULT 'ebay',
+  id {PK}, name TEXT NOT NULL, niche TEXT, query TEXT,
+  must_include TEXT, exclude TEXT, sources TEXT, resell_platform TEXT DEFAULT 'grailed',
   ship_out REAL DEFAULT 15, default_ship_in REAL DEFAULT 15, market_override REAL,
   min_discount REAL DEFAULT 0.2, min_profit REAL DEFAULT 25, min_confidence REAL DEFAULT 0.45,
-  max_price REAL, sizes TEXT, retail REAL, ask_to_sale REAL DEFAULT 0.85, import_ship REAL DEFAULT 35, import_duty REAL DEFAULT 0.15, interval_min INTEGER DEFAULT 10, enabled INTEGER DEFAULT 1,
+  max_price REAL, sizes TEXT, retail REAL, ask_to_sale REAL DEFAULT 0.85, product_url TEXT,
+  import_ship REAL DEFAULT 35, import_duty REAL DEFAULT 0.15,
+  interval_min INTEGER DEFAULT 30, enabled INTEGER DEFAULT 1, created_by TEXT,
   last_scan REAL, last_status TEXT);
 CREATE TABLE IF NOT EXISTS listings (
   watch_id INTEGER, id TEXT, platform TEXT, title TEXT, price REAL, shipping REAL,
-  condition TEXT, size TEXT, comp INTEGER DEFAULT 1, url TEXT, image TEXT, seller TEXT, location TEXT, listed_at TEXT,
-  first_seen REAL, last_seen REAL, ok INTEGER, reason TEXT, last_price REAL,
+  condition TEXT, size TEXT, comp INTEGER DEFAULT 1, url TEXT, image TEXT, seller TEXT, location TEXT,
+  listed_at TEXT, first_seen REAL, last_seen REAL, ok INTEGER, reason TEXT, last_price REAL,
   score REAL, math TEXT, alerted INTEGER DEFAULT 0,
+  auth_score REAL, verdict TEXT, reasons TEXT, ref_sim REAL,
   PRIMARY KEY (watch_id, id));
-CREATE INDEX IF NOT EXISTS ix_listings_score ON listings(watch_id, score DESC);
+CREATE INDEX IF NOT EXISTS ix_listings_score ON listings(watch_id, score);
+CREATE TABLE IF NOT EXISTS images (
+  url TEXT PRIMARY KEY, phash TEXT, dhash TEXT, color TEXT, studio REAL, qc REAL, aspect REAL,
+  emb {BLOB}, thumb {BLOB}, fetched_at REAL, error TEXT);
+CREATE TABLE IF NOT EXISTS photo_index (
+  phash TEXT, platform TEXT, seller TEXT, listing_id TEXT, image_url TEXT, seen_at REAL,
+  PRIMARY KEY (listing_id, image_url));
+CREATE INDEX IF NOT EXISTS ix_photo_phash ON photo_index(phash);
+CREATE TABLE IF NOT EXISTS refs (
+  id {PK}, watch_id INTEGER, source TEXT, image_url TEXT, phash TEXT, color TEXT, emb {BLOB}, thumb {BLOB},
+  created_at REAL);
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, ts REAL, watch_id INTEGER,
-  listing_id TEXT, channel TEXT, status TEXT);
+CREATE TABLE IF NOT EXISTS alerts (id {PK}, ts REAL, watch_id INTEGER, listing_id TEXT, channel TEXT, status TEXT);
+CREATE TABLE IF NOT EXISTS rate_events (id {PK}, rkey TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_rate ON rate_events(rkey, kind, at);
 """
 
 
-def conn():
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    c = sqlite3.connect(PATH, timeout=30)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
+def _adapt(v):
+    """Same Python types on both backends: bools -> 0/1 (INTEGER columns), numpy scalars -> Python."""
+    if isinstance(v, bool):
+        return int(v)
+    if hasattr(v, "item") and not isinstance(v, (bytes, bytearray, memoryview)):
+        try:
+            return v.item()
+        except (TypeError, ValueError):
+            return v
+    return v
+
+
+class Conn:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def execute(self, sql, params=()):
+        params = tuple(_adapt(p) for p in params)
+        if IS_PG:
+            sql = sql.replace("?", "%s")
+        return _Cur(self.raw.execute(sql, params))
+
+    def executescript(self, script):
+        for stmt in [s.strip() for s in script.split(";") if s.strip()]:
+            self.raw.execute(stmt)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, et, ev, tb):
+        if not IS_PG:
+            if et:
+                self.raw.rollback()
+            else:
+                self.raw.commit()
+        return False
+
+
+class _Cur:
+    def __init__(self, cur):
+        self.cur = cur
+
+    def _fix(self, r):
+        if r is None:
+            return None
+        d = dict(r)
+        for k, v in d.items():
+            if isinstance(v, memoryview):
+                d[k] = v.tobytes()
+        return d
+
+    def fetchone(self):
+        return self._fix(self.cur.fetchone())
+
+    def fetchall(self):
+        return [self._fix(r) for r in self.cur.fetchall()]
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+    @property
+    def lastrowid(self):
+        return self.cur.lastrowid
+
+
+def _raw():
+    c = getattr(_local, "c", None)
+    key = URL if IS_PG else PATH
+    if c is not None and getattr(_local, "key", None) == key:
+        if IS_PG and c.closed:
+            c = None
+        else:
+            return c
+    if IS_PG:
+        import psycopg
+        from psycopg.rows import dict_row
+        c = psycopg.connect(URL, autocommit=True, row_factory=dict_row, connect_timeout=15, prepare_threshold=None)
+    else:
+        os.makedirs(os.path.dirname(PATH), exist_ok=True)
+        c = sqlite3.connect(PATH, timeout=30, check_same_thread=False)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+    _local.c, _local.key = c, key
     return c
 
 
+def conn():
+    try:
+        r = _raw()
+        if IS_PG:
+            r.execute("SELECT 1")
+    except Exception:
+        _local.c = None
+        r = _raw()
+    return Conn(r)
+
+
+def schema():
+    pk = "SERIAL PRIMARY KEY" if IS_PG else "INTEGER PRIMARY KEY"
+    blob = "BYTEA" if IS_PG else "BLOB"
+    return SCHEMA.replace("{PK}", pk).replace("{BLOB}", blob).replace(" REAL", " DOUBLE PRECISION" if IS_PG else " REAL")
+
+
 def init():
-    with conn() as c:
-        c.executescript(SCHEMA)
+    with _init_lock, conn() as c:
+        c.executescript(schema())
 
 
 def watch_dict(row):
@@ -56,7 +171,8 @@ def get_watch(wid):
 
 FIELDS = ["name", "niche", "query", "must_include", "exclude", "sources", "resell_platform", "ship_out",
           "default_ship_in", "market_override", "min_discount", "min_profit", "min_confidence",
-          "max_price", "sizes", "retail", "ask_to_sale", "import_ship", "import_duty", "interval_min", "enabled"]
+          "max_price", "sizes", "retail", "ask_to_sale", "product_url", "import_ship", "import_duty",
+          "interval_min", "enabled", "created_by"]
 
 
 def save_watch(d, wid=None):
@@ -67,15 +183,17 @@ def save_watch(d, wid=None):
         if wid:
             c.execute(f"UPDATE watches SET {', '.join(k + '=?' for k in vals)} WHERE id=?", (*vals.values(), wid))
             return wid
-        cur = c.execute(f"INSERT INTO watches ({', '.join(vals)}) VALUES ({', '.join('?' * len(vals))})",
-                        tuple(vals.values()))
-        return cur.lastrowid
+        sql = f"INSERT INTO watches ({', '.join(vals)}) VALUES ({', '.join('?' * len(vals))})"
+        if IS_PG:
+            return c.execute(sql + " RETURNING id", tuple(vals.values())).fetchone()["id"]
+        return c.execute(sql, tuple(vals.values())).lastrowid
 
 
 def delete_watch(wid):
     with conn() as c:
         c.execute("DELETE FROM watches WHERE id=?", (wid,))
         c.execute("DELETE FROM listings WHERE watch_id=?", (wid,))
+        c.execute("DELETE FROM refs WHERE watch_id=?", (wid,))
 
 
 def get_setting(k, default=""):
@@ -89,13 +207,24 @@ def set_setting(k, v):
         c.execute("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
 
 
-def comp_prices(c, wid, days=30, exclude_id=None):
-    since = time.time() - days * 86400
-    rows = c.execute("SELECT id, price FROM listings WHERE watch_id=? AND ok=1 AND comp=1 AND last_seen>=?", (wid, since))
-    return [r["price"] for r in rows if r["id"] != exclude_id]
-
-
 def comp_rows(c, wid, days=30):
     since = time.time() - days * 86400
-    return [dict(r) for r in c.execute(
-        "SELECT id, price, platform FROM listings WHERE watch_id=? AND ok=1 AND comp=1 AND last_seen>=?", (wid, since))]
+    return c.execute("SELECT id, price, platform FROM listings WHERE watch_id=? AND ok=1 AND comp=1 AND last_seen>=?",
+                     (wid, since)).fetchall()
+
+
+def comp_prices(c, wid, days=30):
+    return [r["price"] for r in comp_rows(c, wid, days)]
+
+
+# ---------------------------------------------------------------- rate limits (IP hash)
+def rate_ok(rkey, kind, limit, window_sec):
+    now = time.time()
+    with conn() as c:
+        c.execute("DELETE FROM rate_events WHERE at < ?", (now - 2 * 86400,))
+        n = c.execute("SELECT COUNT(*) AS n FROM rate_events WHERE rkey=? AND kind=? AND at>=?",
+                      (rkey, kind, now - window_sec)).fetchone()["n"]
+        if n >= limit:
+            return False
+        c.execute("INSERT INTO rate_events(rkey, kind, at) VALUES(?,?,?)", (rkey, kind, now))
+    return True

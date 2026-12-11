@@ -1,0 +1,2 @@
+<span class="v {{ r.verdict|vclass }}">{{ r.verdict or '—' }}{% if r.auth_score is not none %} · {{ r.auth_score|int }}/100{% endif %}</span><br>
+{% for b in r.reasons %}<span class="badge {{ 'neg' if b.impact < 0 else 'pos' if b.impact > 0 else 'info' }}" title="{{ b.signal }}: {{ b.detail }}">{{ b.signal }} · {{ b.label }}{% if b.impact %} ({{ '%+d'|format(b.impact) }}){% endif %}</span>{% endfor %}

@@ -1,31 +1,38 @@
-# Deal Sniper (fashion)
+# Deal Sniper: designer & streetwear resale, with an authenticity gate
 
-Comp-based resale deal monitor for designer and streetwear clothing. It watches
-Grailed, Poshmark and Yahoo! Auctions Japan (eBay once its free Browse API keys
-are approved), throws out noise and likely fakes, prices every listing against
-a rolling market baseline, and pings you when something is genuinely under
-market after fees.
+Deal Sniper watches public resale listings (Grailed, Poshmark, Yahoo! Auctions Japan; eBay once API keys are added) for designer and streetwear pieces priced under their real market value. It does the fee and import math and alerts you, but only after each listing gets through a five-signal **Authenticity Engine** that quarantines likely fakes and filters noise. Quarantined listings are never used as market comps, so fake rings can't drag the "market price" down.
+
+Everything runs on free tiers: Render free web service, Neon free Postgres (SQLite locally), and the open-source CLIP ViT-B/32 int8 ONNX model.
+
+## Visual search
+* **Search by photo** (`/search`, `/api/search`): upload an image or paste an image URL. Matches are ranked by
+  `0.70 × CLIP cosine (rescaled) + 0.15 × colour-histogram overlap + 0.15 × perceptual-hash closeness` across every listing indexed in the last 30 days. You can also run an optional live search on Yahoo JP and Poshmark.
+  Without the model the ranking falls back to colour + hashes.
+* **Reference photos per watch**: add them by upload, image URL, or an official product page (JSON-LD, Shopify, or OpenGraph import, which also pulls the retail price). Every scanned listing is checked against them (signal S5).
+
+## Authenticity Engine (`dealsniper/authenticity.py`)
+| | Signal | Evidence |
+|-|-|-|
+| S1 | Visual reuse graph | pHash/dHash across sellers, platforms and 60 days of history; stock "studio" photos on cheap peer listings. A single cross-post at the same price is allowed. |
+| S2 | Agent QC heuristics | flat green cutting-mat or grey-table borders (textured grass is excluded); square framing; Weidian, Taobao, W2C and QC cues |
+| S3 | Price manifold | robust median/MAD z-score vs. clean comps plus a retail anchor, conditioned on condition; flags lower-tail bunches of "new" items; worn or flawed cheap items are kept as possible thrift steals |
+| S4 | Seller graph | cheap bulk "new" stock, copy-paste title rings (word-shingle Jaccard after dropping boilerplate), machine-generated titles |
+| S5 | Reference gate | CLIP plus colour against the watch's reference photos (wrong model, accessories, wrong colourway) |
+
+The score starts at 90, and every badge adds or subtracts points. The verdict is one of **Verified Lead**, **Review Carefully**, **Quarantined: Likely Fake** or **Filtered: Noise**. Each watch has a "Suspected Fakes & Filtered" tab that shows the reasons. "Verified" means nothing suspicious was found; it is not an authentication.
 
 ## Run it
 ```bash
-python3 -m venv dsvenv && dsvenv/bin/pip install -r requirements.txt
-dsvenv/bin/python app.py                     # dashboard on http://127.0.0.1:5055
-dsvenv/bin/python poller.py --once --force   # scan every enabled watch now
-dsvenv/bin/python poller.py                  # loop forever, each watch on its own interval
-dsvenv/bin/python -m pytest -q               # 45 tests
+python -m venv dsvenv && dsvenv/bin/pip install -r requirements.txt
+./build.sh                       # optional: downloads the 89 MB CLIP model into models/
+dsvenv/bin/python -m pytest -q   # 64 tests
+dsvenv/bin/python poller.py --once --force --no-alerts
+dsvenv/bin/flask --app app run
 ```
+Environment variables: `DATABASE_URL` (Postgres, optional), `DS_ADMIN_PASSWORD`, `DS_SECRET_KEY`, `DS_IP_SALT`, `DS_INLINE_POLLER=1`, `DISCORD_WEBHOOK_URL`, `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET`, `DS_DISABLE_CLIP=1`.
 
-## How a scan works
-1. **Fetch:** only robots.txt-allowed pages or official APIs, one request per host every 3 s, gzip, short cache. A 401/403/429 is recorded as "blocked" and never retried around.
-2. **Filter:** wrong item (must-include/exclude terms), WTB/ISO, accessories and packaging, incomplete pairs, kids' sizes, keyword-stuffed titles, replica wording (context-aware), plus batch-level counterfeit clusters.
-3. **Comp pool:** every clean listing from the last 30 days on the platform you resell on (all platforms if it has fewer than 8 listings). Median after outlier trimming, × asking→sold haircut (default 85%). Japan imports are scored but never become comps.
-4. **Score:** discount vs market, net profit after resale fees + shipping (+ proxy, intl shipping and duty for imports), ROI, confidence (comp count, spread, platform, condition, too-good-to-be-true penalty, unknown size).
-5. **Alert:** new listing or ≥5% price drop that clears the watch's discount / profit / confidence bars, in your sizes, under your max price. Discord webhook, generic JSON webhook, or poll `/feed.json`. The first scan of a watch only builds comps.
+## Being polite
+Deal Sniper honours robots.txt, keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.
 
-## Sources (tested 2026-12-11)
-Live: Grailed designer/category pages, Poshmark brand pages with `?query=`, Yahoo! Auctions Japan search, (Craigslist and Reverb parsers kept for non-fashion later).
-Pending: eBay Browse API (set `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET`).
-Blocked: Depop (403), Facebook Marketplace (robots + login), Mercari US (403), Vestiaire (/search and /api disallowed), The RealReal (403), Vinted US (API needs a session), Buyee (403), Mercari JP (client-side only).
-
-## Deploy (Render free tier)
-`render.yaml` is included. Set `DS_ADMIN_PASSWORD` (required before going public; it locks editing, scanning and alert settings), optionally `DISCORD_WEBHOOK_URL`. `DS_INLINE_POLLER=1` runs the poller inside the web process because free Render has no background workers; free services sleep after 15 min idle and the disk is wiped on each deploy, so either ping `/healthz` every 10 min or run `poller.py` somewhere always-on.
+## Deploy
+`render.yaml` sets up a free web service running one gunicorn worker with two threads, which fits in 512 MB. The inline poller scans watches on schedule.

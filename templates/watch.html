@@ -1,20 +1,27 @@
 {% extends "base.html" %}{% block body %}
 <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div>
 <b style="font-size:18px">{{ w.name }}</b> <span class="pill">{{ w.niche }}</span> {% if not w.enabled %}<span class="pill">paused</span>{% endif %}<br>
-<span class="mut">Must include: {{ w.must_include or '—' }} · Exclude: {{ w.exclude or '—' }} · Sizes: {{ w.sizes or 'any' }} · Resell on {{ w.resell_platform }} · every {{ w.interval_min }} min · last scan {{ w.last_scan|ago }}</span></div>
-<div style="display:flex;gap:6px"><form method="post" action="{{ url_for('scan_now', wid=w.id) }}"><button class="btn">{{ 'Scanning…' if w.id in running else 'Scan now' }}</button></form>
-<a class="btn sec" href="{{ url_for('edit_watch', wid=w.id) }}">Edit</a>
-<form method="post" action="{{ url_for('delete', wid=w.id) }}" onsubmit="return confirm('Delete this watch?')"><button class="btn sec">Delete</button></form></div></div>
+<span class="mut">Must include: {{ w.must_include or '—' }} · Exclude: {{ w.exclude or '—' }} · Sizes: {{ w.sizes or 'any' }} · Retail {{ w.retail|money }} · Resell on {{ w.resell_platform }} · every {{ w.interval_min }} min · last scan {{ w.last_scan|ago }}</span></div>
+<div style="display:flex;gap:6px;align-items:start"><form method="post" action="{{ url_for('scan_now', wid=w.id) }}"><button class="btn">{{ 'Scanning…' if w.id in running else 'Scan now' }}</button></form>
+{% if is_admin %}<a class="btn sec" href="{{ url_for('edit_watch', wid=w.id) }}">Edit</a>
+<form method="post" action="{{ url_for('delete', wid=w.id) }}" onsubmit="return confirm('Delete this watch?')"><button class="btn sec">Delete</button></form>{% endif %}</div></div>
 <div class="grid" style="margin-top:10px">
-<div><label>Est. resale (median ask × {{ ((w.ask_to_sale or 0.85)*100)|round|int }}%)</label><b>{{ base.median|money }}</b> <span class="mut">median ask {{ base.ask_median|money }}, n={{ base.n }}, {{ base.trimmed }} outliers trimmed</span></div>
-<div><label>Middle 50% of comps</label>{{ base.q1|money }} – {{ base.q3|money }}</div>
+<div><label>Est. resale (clean comps only, median ask × {{ ((w.ask_to_sale or 0.85)*100)|round|int }}%)</label><b>{{ base.median|money }}</b> <span class="mut">median ask {{ base.ask_median|money }}, n={{ base.n }}, {{ base.trimmed }} outliers trimmed</span></div>
+<div><label>Middle 50% of clean comps</label>{{ base.q1|money }} – {{ base.q3|money }}</div>
 <div><label>Alert when</label>≥{{ (w.min_discount*100)|round|int }}% under · ≥{{ w.min_profit|money }} net · ≥{{ (w.min_confidence*100)|round|int }}% conf.{% if w.max_price %} · ≤{{ w.max_price|money }}{% endif %}</div>
-<div><label>Sources last scan</label>{% for k,v in w.status.items() %}<span class="{{ 'good' if v.startswith('ok') else 'warn' }}">{{ k }}: {{ v }}</span><br>{% endfor %}</div></div></div>
-<div class="card"><table><tr><th></th><th>Listing</th><th>Price</th><th>Under market</th><th>Net flip</th><th>Conf.</th><th>Score / reason</th></tr>
-{% for r in rows %}{% set m = r.math %}<tr style="{{ '' if r.ok else 'opacity:.45' }}">
-<td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="">{% endif %}</td>
-<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if not r.comp %} · import (not a comp){% endif %}{% if r.location %} · {{ r.location }}{% endif %}{% if r.seller %} · {{ r.seller }}{% endif %}</span></td>
-<td>{{ r.price|money }}</td>
-<td>{% if r.ok %}{{ m.discount|pct }}{% endif %}</td><td>{% if r.ok %}{{ m.net_profit|money }}{% endif %}</td><td>{% if r.ok %}{{ m.confidence|pct }}{% endif %}</td>
-<td>{% if r.ok %}<b>{{ r.score }}</b>{% else %}<span class="bad">filtered: {{ r.reason }}</span>{% endif %}</td></tr>
-{% else %}<tr><td colspan="7" class="mut">Nothing yet — hit Scan now.</td></tr>{% endfor %}</table></div>{% endblock %}
+<div><label>Last scan</label>{% for k,v in w.status.items() %}{% if k != 'verdicts' %}<span class="{{ 'good' if v is string and (v.startswith('ok') or 'analysed' in v) else 'warn' }}">{{ k }}: {{ v }}</span><br>{% endif %}{% endfor %}</div></div></div>
+<div class="card"><b>Reference photos</b> <span class="mut">— the Authenticity Engine's S5 gate compares every listing photo to these (CLIP + colour). Wrong models and accessories get filtered.</span>
+<div class="refs" style="margin:8px 0">{% for r in refs %}<span style="display:inline-block;text-align:center"><img src="{{ url_for('ref_img', rid=r.id) }}" alt="reference" title="{{ r.source }}">{% if is_admin %}<form method="post" action="{{ url_for('delete_ref', rid=r.id) }}"><button class="btn sec" style="padding:1px 6px;font-size:11px">remove</button></form>{% endif %}</span>{% else %}<span class="mut">None yet.</span>{% endfor %}</div>
+<form method="post" action="{{ url_for('add_refs', wid=w.id) }}" enctype="multipart/form-data" class="grid">
+<div><label>Upload a photo</label><input type="file" name="photo" accept="image/*"></div>
+<div><label>…or an image URL</label><input name="image_url" placeholder="https://…jpg"></div>
+<div><label>…or an official product page (imports photos + retail)</label><input name="product_url" placeholder="https://brand.com/products/…"></div>
+<div style="align-self:end"><button class="btn sec">Add reference</button></div></form></div>
+<div class="tabs"><a class="{{ 'on' if tab=='deals' }}" href="?tab=deals">Leads ({{ n_good }})</a><a class="{{ 'on' if tab=='flagged' }}" href="?tab=flagged">Suspected Fakes & Filtered ({{ n_bad }})</a></div>
+<div class="card" style="border-top-left-radius:0"><table><tr><th></th><th>Listing</th><th>Price</th>{% if tab=='deals' %}<th>Under</th><th>Net flip</th><th>Score</th>{% endif %}<th>Authenticity Engine</th></tr>
+{% for r in rows %}{% set m = r.math %}<tr>
+<td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
+<td style="max-width:380px"><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.seller %} · {{ r.seller }}{% endif %}{% if not r.comp %} · import (not a comp){% endif %}{% if r.ref_sim %} · ref sim {{ '%.2f'|format(r.ref_sim) }}{% endif %}</span></td>
+<td>{{ r.price|money }}</td>{% if tab=='deals' %}<td>{{ m.discount|pct }}</td><td class="{{ 'good' if m.net_profit and m.net_profit>0 else 'bad' }}">{{ m.net_profit|money }}</td><td><b>{{ r.score }}</b></td>{% endif %}
+<td style="max-width:330px">{% include "_badges.html" %}{% if r.verdict == 'Filtered: Noise' %}<br><span class="mut">{{ r.reason }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="mut">Nothing here yet.</td></tr>{% endfor %}</table></div>{% endblock %}

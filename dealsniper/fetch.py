@@ -41,7 +41,7 @@ def robots_ok(url):
     return hit[0].can_fetch(UA, url)
 
 
-def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25):
+def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max_bytes=None):
     now = time.time()
     with _lock:
         c = _cache.get(url)
@@ -53,7 +53,7 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25):
     with _lock:
         hl = _host_locks.setdefault(host, threading.Lock())
     with hl:
-        wait = MIN_GAP - (time.time() - _host_last.get(host, 0))
+        wait = (MIN_GAP if gap is None else gap) - (time.time() - _host_last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
         h = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8", "Accept-Encoding": "gzip"}
@@ -62,7 +62,9 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25):
             for attempt in (1, 2):  # one retry for a dropped connection, never for a refusal
                 try:
                     with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
-                        body = r.read()
+                        body = r.read(max_bytes + 1) if max_bytes else r.read()
+                        if max_bytes and len(body) > max_bytes:
+                            raise ValueError("response too large")
                         if r.headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
                     break
@@ -76,6 +78,8 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25):
             raise
         finally:
             _host_last[host] = time.time()
+    if ttl <= 0:
+        return body
     with _lock:
         if len(_cache) > 300:
             for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:

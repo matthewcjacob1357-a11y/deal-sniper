@@ -3,15 +3,22 @@ services:
     name: deal-sniper
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 120
+    buildCommand: ./build.sh
+    # 512 MB free instance: one worker, two threads; CLIP is lazy-loaded (~200 MB) with 1 intra-op thread.
+    startCommand: gunicorn app:app --workers 1 --threads 2 --timeout 120
     healthCheckPath: /healthz
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
       - key: DS_INLINE_POLLER
         value: "1"
+      - key: DATABASE_URL
+        sync: false        # Neon free Postgres; SQLite is used when unset
       - key: DS_ADMIN_PASSWORD
-        sync: false        # set in the dashboard; protects add/edit/scan/alert settings
+        sync: false        # admin-only: edit/delete watches, alert settings
       - key: DS_SECRET_KEY
+        generateValue: true
+      - key: DS_IP_SALT
         generateValue: true
       - key: DISCORD_WEBHOOK_URL
         sync: false

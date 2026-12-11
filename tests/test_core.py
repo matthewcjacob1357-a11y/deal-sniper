@@ -207,7 +207,7 @@ def test_dedupe_cross_posts():
 def test_scan_dedupes_across_scans_and_alerts_once(tmpdb, monkeypatch):
     from dealsniper import alerts
     sent = []
-    monkeypatch.setattr(alerts, "send", lambda w, l, m: sent.append(l["id"]) or [("t", "ok")])
+    monkeypatch.setattr(alerts, "send", lambda w, l, m, v=None: sent.append(l["id"]) or [("t", "ok")])
     wid = tmpdb.save_watch({"name": "GAT", "must_include": "gat", "exclude": "", "sources": {},
                             "resell_platform": "grailed", "ship_out": 14, "min_discount": 0.2,
                             "min_profit": 30, "min_confidence": 0.3})
@@ -238,12 +238,15 @@ def test_scan_dedupes_across_scans_and_alerts_once(tmpdb, monkeypatch):
 def test_flask_pages(tmpdb):
     import app as appmod
     c = appmod.app.test_client()
-    for p in ["/", "/sources", "/settings", "/watches/new", "/feed.json", "/healthz"]:
+    for p in ["/", "/sources", "/watches/new", "/feed.json", "/healthz", "/search", "/engine"]:
         assert c.get(p).status_code == 200, p
     wid = tmpdb.get_watches()[0]["id"]
     assert c.get(f"/watch/{wid}").status_code == 200
+    assert c.get(f"/watch/{wid}?tab=flagged").status_code == 200
+    import app as appmod2
+    appmod2.start_scan = lambda w: True   # don't hit the network from tests
     r = c.post("/watches/new", data={"name": "Test", "niche": "footwear", "query": "tabi", "must_include": "tabi",
-                                     "sources": '{"grailed": {"paths": ["maison-margiela/footwear"]}}',
+                                     "grailed_paths": "maison-margiela/footwear",
                                      "enabled": "on", "min_discount": "25", "sizes": "42"})
     assert r.status_code == 302
     assert any(w["name"] == "Test" and w["min_discount"] == 0.25 and w["sizes"] == "42" for w in tmpdb.get_watches())

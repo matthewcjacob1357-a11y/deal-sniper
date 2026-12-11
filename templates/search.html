@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block body %}
+<form method="post" enctype="multipart/form-data" class="card"><b style="font-size:18px">Visual search</b>
+<p class="mut">Upload a photo or paste an image link. Matches are ranked by CLIP ViT-B/32 embeddings (shape/style), colour histograms (colourway) and perceptual hashes (exact photo reuse) across every listing Deal Sniper has indexed in the last 30 days.{% if not clip %} <b class="warn">CLIP model not loaded: using colour + hash only.</b>{% endif %}</p>
+<div class="grid"><div><label>Photo</label><input type="file" name="photo" accept="image/*"></div>
+<div><label>…or image URL</label><input name="image_url" value="{{ form.image_url or '' }}" placeholder="https://…"></div>
+<div><label>Also search live (optional keywords; Yahoo JP)</label><input name="live_keywords" value="{{ form.live_keywords or '' }}" placeholder="e.g. リックオウエンス ジオバスケット"></div>
+<div><label>…and this Poshmark brand (optional)</label><input name="live_brand" value="{{ form.live_brand or '' }}" placeholder="Rick_Owens"></div></div>
+<label style="margin-top:8px"><input type="checkbox" name="show_fakes" style="width:auto" {{ 'checked' if form.show_fakes }}> include quarantined listings (useful to find fake rings that reuse a photo)</label>
+<p><button class="btn">Search</button></p></form>
+{% if err %}<div class="flash">{{ err }}</div>{% endif %}
+{% if results is not none %}<div class="card"><div style="display:flex;gap:12px;align-items:center"><img src="{{ qthumb }}" style="width:90px;border-radius:8px" alt="query"><span class="mut">Matching mode: {{ mode }} · {{ results|length }} best matches</span></div>
+<table style="margin-top:10px"><tr><th></th><th>Listing</th><th>Price</th><th>Similarity</th><th>Authenticity</th></tr>
+{% for r in results %}<tr><td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
+<td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }} · {{ r.condition }}{% if r.live %} · live{% endif %}</span></td><td>{{ r.price|money }}</td>
+<td><b>{{ (r.sim*100)|round|int }}</b><br><span class="mut">{% for k,v in r.parts.items() %}{{ k }} {{ '%.2f'|format(v) }} {% endfor %}</span></td><td style="max-width:300px">{% include "_badges.html" %}</td></tr>
+{% else %}<tr><td colspan="5" class="mut">No indexed listings yet.</td></tr>{% endfor %}</table></div>{% endif %}{% endblock %}

@@ -7,7 +7,7 @@ ACCESSORY = re.compile(
     r"\b(box only|empty box|(?:original |og )?box (?:and|&) (?:papers|tags)(?: only)?|shoe ?box|"
     r"dust ?bags?|dustbag|garment bag|shopping bag|gift bag|paper bag|tissue paper|hangers?|"
     r"tags? only|receipt only|care card|authenticity card|"
-    r"(?:shoe ?)?laces?(?: only)?|insoles?|shoe trees?|sole protectors?|crep protect|"
+    r"(?:shoe ?)?laces?(?: only)?|シューレース|替え?紐|互換|insoles?|shoe trees?|sole protectors?|crep protect|"
     r"keychains?|key ?chain|stickers?|decals?|posters?|lookbooks?|catalogs?|magazines?|"
     r"(?:replacement|extra|spare) (?:strap|laces|buttons?|zippers?)|buttons? only|patch(?:es)? only|"
     r"pins? only|cleaning kit|sample fabric|swatch)\b", re.I)
@@ -25,7 +25,7 @@ FLAW = re.compile(
 
 # Counterfeit language. Context-aware so colourways and real lines pass.
 FAKE = re.compile(
-    r"(\breps?\b|\b1:1\b|\bua\b|unauthori[sz]ed|\bdupe\b|\binspired\b|"
+    r"(\breps?\b|\b1[:.]1\b|\bua\b|unauthori[sz]ed|\bdupe\b|\binspired\b|"
     r"mirror (?:quality|grade|copy)|\bnot (?:authentic|genuine|real)\b|\bfake\b|\bbootleg\b|"
     r"\blook ?alike\b|\bknock ?off\b|\b(?:pk|lj|og|top|g5|h12|m) ?batch\b|\bbatch\b|\bclone\b|"
     r"\bcustom(?:ized)?\b(?= (?:tabi|gat|geobasket|ramone))|\bstyle\b(?= (?:sneakers?|shoes?|boots?|jacket))|"
@@ -121,6 +121,10 @@ def matches_terms(title, must_include):
     return True
 
 
+# Japanese "X風" / "X似" / "Xタイプ" = "X-style / looks like X" (not the real item)
+LOOKALIKE = re.compile(r"[\u30a0-\u30ffA-Za-z]{2,}\s?(?:風|似|っぽい|タイプ)(?![\u4e00-\u9fff])|オマージュ|homage")
+
+
 def classify(listing, watch):
     """Return (ok, reason). reason is '' when ok. ok=False keeps it out of comps and alerts."""
     title = listing.get("title") or ""
@@ -136,6 +140,8 @@ def classify(listing, watch):
             return False, f"excluded term '{neg}'"
     if is_fake(text):
         return False, "replica/fake wording"
+    if LOOKALIKE.search(title):
+        return False, "lookalike ('-style' / '-like' item)"
     if BROKEN.search(title):
         return False, "incomplete / for parts"
     if ACCESSORY.search(title):

@@ -1,10 +1,12 @@
-"""Run one watch: fetch every source, filter noise, update the comp pool,
-score, and alert on new (or newly price-dropped) deals."""
-import json, re, time
+"""Run one watch: fetch every source, text-filter, analyse photos, run the
+Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
+import json, os, re, time
 
-from . import alerts, db, filters, scoring
+from . import alerts, authenticity, db, filters, images, scoring, vision
 from .fetch import Blocked
 from .sources import SOURCES
+
+MAX_NEW_IMAGES = int(os.environ.get("DS_MAX_NEW_IMAGES", "80"))
 
 
 def norm_title(t):
@@ -42,56 +44,119 @@ def fetch_all(watch):
     return dedupe(got), status
 
 
-def run_watch(watch, send_alerts=True, listings=None, now=None):
+def load_refs(wid):
+    with db.conn() as c:
+        rows = c.execute("SELECT * FROM refs WHERE watch_id=?", (wid,)).fetchall()
+    for r in rows:
+        r["emb"] = vision.from_bytes(r["emb"])
+        r["color"] = json.loads(r["color"] or "null")
+    return rows
+
+
+def photo_history(exclude_ids, days=60):
+    since = time.time() - days * 86400
+    with db.conn() as c:
+        rows = c.execute("SELECT * FROM photo_index WHERE seen_at>=?", (since,)).fetchall()
+    return [r for r in rows if r["listing_id"] not in exclude_ids]
+
+
+def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for):
+    """Hashes/colour for every photo; CLIP only for text-clean listings. Cached per URL."""
+    new = 0
+    for l in sorted(listings, key=lambda x: bool(x.get("text_reason"))):  # clean ones first
+        if not l.get("image"):
+            l["feat"] = None
+            continue
+        f = images.cached(l["image"])
+        want_clip = not l.get("text_reason")
+        if f is None or (want_clip and f.get("emb") is None and vision.clip_available()):
+            if new >= budget:
+                l["feat"] = f
+                continue
+            new += 1
+            f = get(l["image"], want_clip=want_clip)
+        l["feat"] = f
+    return new
+
+
+def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=True):
     now = now or time.time()
     if listings is None:
         listings, status = fetch_all(watch)
     else:
         listings, status = dedupe(listings), {"fixture": f"ok ({len(listings)})"}
+    for l in listings:
+        l["condition"] = filters.parse_condition(l["title"], l.get("condition"))
+        ok, reason = filters.classify(l, watch)
+        l["text_reason"] = "" if ok else reason
+        l.setdefault("feat", None)
+    n_img = attach_features(listings) if analyse_images else 0
+    status["photos"] = f"{sum(1 for l in listings if l.get('feat'))} analysed ({n_img} new)"
+    refs = load_refs(watch["id"])
     with db.conn() as c:
-        first_scan = c.execute("SELECT COUNT(*) n FROM listings WHERE watch_id=?", (watch["id"],)).fetchone()["n"] == 0
-        prev = {r["id"]: dict(r) for r in c.execute(
-            "SELECT id, price, alerted, first_seen FROM listings WHERE watch_id=?", (watch["id"],))}
-        rejected = {}
+        first_scan = c.execute("SELECT COUNT(*) AS n FROM listings WHERE watch_id=?", (watch["id"],)).fetchone()["n"] == 0
+        prev = {r["id"]: r for r in c.execute(
+            "SELECT id, price, alerted FROM listings WHERE watch_id=?", (watch["id"],))}
+        hist_rows = db.comp_rows(c, watch["id"])
+    ids = {l["id"] for l in listings}
+    hist_comps = [r["price"] for r in hist_rows if r["id"] not in ids]
+    pre_base = scoring.baseline(scoring.comp_pool(hist_rows, watch), watch.get("ask_to_sale"))
+    verdicts = authenticity.assess(listings, watch, history=photo_history(ids), refs=refs,
+                                   comp_prices=hist_comps, market=pre_base.get("ask_median"))
+    rejected, counts = {}, {}
+    with db.conn() as c:
         for l in listings:
-            l["condition"] = filters.parse_condition(l["title"], l.get("condition"))
-        suspects = filters.suspect_flags([l for l in listings if filters.classify(l, watch)[0]],
-                                         retail=watch.get("retail"))
-        for l in listings:
-            ok, reason = filters.classify(l, watch)
-            if ok and l["id"] in suspects:
-                ok, reason = False, "suspected counterfeit: " + suspects[l["id"]]
+            v = verdicts[l["id"]]
+            ok = v["verdict"] in authenticity.COMP_OK
+            counts[v["verdict"]] = counts.get(v["verdict"], 0) + 1
+            reason = v["noise"] or ("" if ok else "; ".join(r["label"] for r in v["reasons"] if r["impact"] < 0)[:300])
             if not ok:
-                rejected[reason] = rejected.get(reason, 0) + 1
+                key = v["noise"] or "likely fake"
+                rejected[key] = rejected.get(key, 0) + 1
+            if l.get("feat"):
+                c.execute("""INSERT INTO photo_index(phash, platform, seller, listing_id, image_url, seen_at)
+                             VALUES(?,?,?,?,?,?) ON CONFLICT(listing_id, image_url) DO UPDATE SET seen_at=excluded.seen_at""",
+                          (l["feat"]["phash"], l["platform"], l.get("seller") or "", l["id"], l["image"], now))
             p = prev.get(l["id"])
             c.execute("""INSERT INTO listings(watch_id,id,platform,title,price,shipping,condition,size,comp,url,image,
-                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(watch_id,id) DO UPDATE SET price=excluded.price, shipping=excluded.shipping,
-                       title=excluded.title, last_seen=excluded.last_seen, ok=excluded.ok,
-                       reason=excluded.reason, last_price=?""",
+                       title=excluded.title, condition=excluded.condition, image=excluded.image,
+                       last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
+                       last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
+                       reasons=excluded.reasons, ref_sim=excluded.ref_sim""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
-                       l["condition"], l.get("size") or "", 0 if l.get("comp") is False else 1, l["url"], l.get("image"), l.get("seller"), l.get("location"),
-                       l.get("listed_at"), now, now, int(ok), reason, l["price"],
-                       p["price"] if p else l["price"]))
+                       l["condition"], l.get("size") or "", 0 if l.get("comp") is False else 1, l["url"],
+                       l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
+                       reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
+                       v["ref_sim"]))
             l["_ok"] = ok
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))
         new_deals, scored = [], 0
         for l in listings:
             if not l["_ok"]:
+                c.execute("UPDATE listings SET score=0, math=? WHERE watch_id=? AND id=?", ("{}", watch["id"], l["id"]))
                 continue
             loo = list(pool)
             if l.get("comp") is not False and l["price"] in loo:
                 loo.remove(l["price"])  # leave-one-out: a listing never sets its own comp
             b = scoring.baseline(loo, watch.get("ask_to_sale"))
             m = scoring.score(l, b, watch, watch.get("market_override"))
-            m["comps"] = b["n"]
-            sm = filters.size_match(l, watch.get("sizes"))
-            m["size_ok"] = sm
-            if sm is None and watch.get("sizes"):
-                m["confidence"] = round(m["confidence"] * 0.9, 3)
-                m["score"] = round(m["score"] * 0.9, 1)
+            v = verdicts[l["id"]]
+            if m.get("market"):
+                m["comps"] = b["n"]
+                m["auth"] = v["score"]
+                m["confidence"] = round(m["confidence"] * (0.5 + v["score"] / 200), 3)
+                m["score"] = round(m["score"] * (0.5 + v["score"] / 200), 1)
+                sm = filters.size_match(l, watch.get("sizes"))
+                m["size_ok"] = sm
+                if sm is None and watch.get("sizes"):
+                    m["confidence"] = round(m["confidence"] * 0.9, 3)
+                    m["score"] = round(m["score"] * 0.9, 1)
+            else:
+                sm = None
             scored += 1
             c.execute("UPDATE listings SET score=?, math=? WHERE watch_id=? AND id=?",
                       (m.get("score", 0), json.dumps(m), watch["id"], l["id"]))
@@ -99,34 +164,36 @@ def run_watch(watch, send_alerts=True, listings=None, now=None):
             is_new = p is None
             dropped = p is not None and p["price"] and l["price"] <= p["price"] * 0.95
             under_cap = not watch.get("max_price") or l["price"] <= float(watch["max_price"])
-            if scoring.is_alert(m, watch) and under_cap and sm is not False and (is_new or dropped) and not first_scan:
-                if not (p and p["alerted"] and not dropped):
-                    new_deals.append((l, m, "price drop" if dropped else "new listing"))
+            if m.get("market") and scoring.is_alert(m, watch) and under_cap and sm is not False \
+                    and (is_new or dropped) and not first_scan and not (p and p["alerted"] and not dropped):
+                new_deals.append((l, m, "price drop" if dropped else "new listing", v))
         if first_scan:
             status["note"] = "first scan builds the comp pool; alerts start next scan"
-        c.execute("UPDATE watches SET last_scan=?, last_status=? WHERE id=?",
-                  (now, json.dumps(status), watch["id"]))
+        status["verdicts"] = counts
+        c.execute("UPDATE watches SET last_scan=?, last_status=? WHERE id=?", (now, json.dumps(status), watch["id"]))
     sent = []
-    for l, m, why in new_deals:
+    for l, m, why, v in new_deals:
         if send_alerts:
-            sent += alerts.send(watch, l, m)
+            sent += alerts.send(watch, l, m, v)
         with db.conn() as c:
             c.execute("UPDATE listings SET alerted=1 WHERE watch_id=? AND id=?", (watch["id"], l["id"]))
     return {"watch": watch["name"], "fetched": len(listings), "scored": scored, "rejected": rejected,
-            "baseline": base, "status": status, "new_deals": [(l["title"], l["price"], m, why) for l, m, why in new_deals],
-            "alerts_sent": sent}
+            "verdicts": counts, "baseline": base, "status": status,
+            "new_deals": [(l["title"], l["price"], m, why) for l, m, why, v in new_deals], "alerts_sent": sent}
 
 
 def top_deals(wid=None, limit=50, min_score=0):
-    q = "SELECT l.*, w.name AS watch FROM listings l JOIN watches w ON w.id=l.watch_id WHERE l.ok=1 AND l.score>?"
+    q = ("SELECT l.*, w.name AS watch, w.niche AS niche FROM listings l JOIN watches w ON w.id=l.watch_id "
+         "WHERE l.ok=1 AND l.score>?")
     args = [min_score]
     if wid:
         q += " AND l.watch_id=?"
         args.append(wid)
-    q += " AND l.last_seen >= w.last_scan - 3600 ORDER BY l.score DESC LIMIT ?"
+    q += " AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?"
     args.append(limit)
     with db.conn() as c:
-        rows = [dict(r) for r in c.execute(q, args)]
+        rows = c.execute(q, args).fetchall()
     for r in rows:
         r["math"] = json.loads(r["math"] or "{}")
+        r["reasons"] = json.loads(r["reasons"] or "[]")
     return rows
