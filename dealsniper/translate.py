@@ -539,39 +539,44 @@ def is_translated(row):
 
 
 # ---------------------------------------------------------------- background backfill of stored listings
-_bf = {"done": 0, "skipped": 0, "running": False, "last": 0.0}
+_bf = {"done": 0, "steps": 0, "running": False, "last": 0.0, "last_n": 0, "last_foreign": 0, "last_english": 0, "last_remote": 0, "error": ""}
 _bf_skip = {}
 
 
 def backfill_step(db=None, limit=20, timeout=8):
-    """Translate up to `limit` distinct untranslated non-English titles in `listings` (and mark English titles).
+    """Translate up to `limit` distinct untranslated non-English titles in `listings` (and mark English titles, in bulk).
     Returns (translated, pending_non_english). translated == 0 with pending > 0 means the remote is unavailable."""
     d = _dbmod(db)
+    _bf["steps"] += 1
     with d.conn() as c:
-        rows = c.execute("SELECT DISTINCT title FROM listings WHERE title_en IS NULL OR title_en='' LIMIT 400").fetchall()
+        rows = c.execute("SELECT DISTINCT title FROM listings WHERE title_en IS NULL OR title_en='' LIMIT 600").fetchall()
         titles = [r["title"] for r in rows if r["title"]]
-        english = [t for t in titles if not needs_translation(t)]
-        for t in english:
-            c.execute("UPDATE listings SET title_en=title WHERE title=? AND (title_en IS NULL OR title_en='')", (t,))
     foreign = [t for t in titles if needs_translation(t) and _bf_skip.get(t, 0) < 3]
-    if not foreign:
-        return 0, 0
-    batch = foreign[:limit]
-    tr = translate_batch(batch, db=d, timeout=timeout)
+    english = [t for t in titles if not needs_translation(t)]
     n = 0
-    with d.conn() as c:
-        for t in batch:
-            en = tr.get(t)
-            if en and t not in tr.fallback:
-                c.execute("UPDATE listings SET title_en=? WHERE title=? AND (title_en IS NULL OR title_en='')", (en, t))
-                n += 1
-            else:
-                _bf_skip[t] = _bf_skip.get(t, 0) + (1 if tr.remote else 0)
+    if foreign:                                    # the visible win first
+        batch = foreign[:limit]
+        tr = translate_batch(batch, db=d, timeout=timeout)
+        with d.conn() as c:
+            for t in batch:
+                en = tr.get(t)
+                if en and t not in tr.fallback:
+                    c.execute("UPDATE listings SET title_en=? WHERE title=? AND (title_en IS NULL OR title_en='')", (en, t))
+                    n += 1
+                else:
+                    _bf_skip[t] = _bf_skip.get(t, 0) + (1 if tr.remote else 0)
+        _bf["last_remote"] = tr.remote
+    if english:                                    # English rows just need title_en = title (a few statements, not one per title)
+        with d.conn() as c:
+            for i in range(0, len(english), 100):
+                part = english[i:i + 100]
+                c.execute(f"UPDATE listings SET title_en=title WHERE (title_en IS NULL OR title_en='') AND title IN ({','.join('?' * len(part))})", part)
     _bf["done"] += n
+    _bf["last_n"], _bf["last_foreign"], _bf["last_english"] = n, len(foreign), len(english)
     return n, len(foreign) - n
 
 
-def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_delay=20, pause=2.5, idle=900):
+def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_delay=10, pause=2.5, idle=900):
     """Daemon-thread body: batches of 20 every couple of seconds, standing down for live searches, backing off on outages."""
     sleep(start_delay)
     _bf["running"] = True
@@ -582,19 +587,21 @@ def backfill_loop(db=None, should_pause=lambda: False, sleep=time.sleep, start_d
             n, pending = backfill_step(db)
             _bf["last"] = time.time()
             if pending == 0 and n == 0:
-                sleep(idle)
+                sleep(pause if _bf["last_english"] else idle)    # more English rows to mark? keep going; else idle
             elif n == 0:
                 sleep(60 if cooling() else 20)       # remote unavailable: try again later
             else:
                 sleep(pause)
         except Exception as e:
+            _bf["error"] = f"{type(e).__name__}: {e}"[:200]
             log.warning("translation backfill error: %s", e)
             sleep(60)
 
 
 def stats(db=None):
     d = _dbmod(db)
-    out = {"remote": REMOTE, "cooling": cooling(), "providers": provider_status(), "mem_cache": len(MEM), "backfilled": _bf["done"]}
+    out = {"remote": REMOTE, "cooling": cooling(), "providers": provider_status(), "mem_cache": len(MEM),
+           "backfill": {k: _bf[k] for k in ("done", "steps", "last_n", "last_foreign", "last_remote", "error")}}
     try:
         with d.conn() as c:
             out["translated"] = c.execute("SELECT COUNT(*) AS n FROM listings WHERE title_en<>'' AND title_en<>title").fetchone()["n"]
