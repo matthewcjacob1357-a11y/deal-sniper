@@ -37,17 +37,20 @@
 {% for k, lbl in (('sim','Match'),('price','Price'),('auth_score','Authenticity'),('platform','Marketplace')) %}<button type="button" class="sortbtn pill" data-sort="{{ k }}" data-default="{{ sort_defaults[k] }}">{{ lbl }} <span class="arr">↕</span></button> {% endfor %}</div>
 <div style="margin-bottom:8px" class="mut" id="rcount" aria-live="polite">Showing {{ results|length }} of {{ results|length }} results</div></div>
 <p class="mut" style="margin:0 0 6px;font-size:12px">Sorting and the gender / size filters here apply instantly to the results already on this page (no new search). To widen beyond what this search returned, change the filters in the form above and search again.</p>
-<table style="margin-top:6px" id="rtable"><thead><tr><th></th><th><button type="button" class="sortbtn" data-sort="platform" data-default="asc">Listing / marketplace <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="price" data-default="asc">Price <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="sim" data-default="desc">Similarity <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="auth_score" data-default="desc">Authenticity <span class="arr">↕</span></button></th></tr></thead><tbody id="rows">
+<table style="margin-top:6px" id="rtable" class="v-table"><thead><tr><th></th><th><button type="button" class="sortbtn" data-sort="platform" data-default="asc">Listing / marketplace <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="price" data-default="asc">Price <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="sim" data-default="desc">Similarity <span class="arr">↕</span></button></th><th><button type="button" class="sortbtn" data-sort="auth_score" data-default="desc">Authenticity <span class="arr">↕</span></button></th></tr></thead><tbody id="rows">
 {% for r in results %}<tr class="res" data-sim="{{ (r.sim*100)|round(1) }}" data-price="{{ r.price if r.price is not none else '' }}" data-auth="{{ r.auth_score if r.auth_score is not none else '' }}" data-platform="{{ r.platform|lower }}" data-gender="{{ r.gender }}" data-size="{{ r.size_attr }}" data-i="{{ loop.index0 }}"><td>{% if r.image %}<img class="th" src="{{ r.image }}" loading="lazy" alt="" referrerpolicy="no-referrer">{% endif %}</td>
 <td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span> · {{ r.condition }}{% if r.gender in ('mens','womens','unisex') %} · {{ r.gender|glabel }}{% endif %}{% if r.size %} · size {{ r.size }}{% endif %}{% if r.live %} · <span class="pill on">live</span>{% else %} · <span class="pill">indexed</span>{% endif %}</span></td><td>{{ r.price|money }}</td>
 <td><b>{{ (r.sim*100)|round|int }}</b><br><span class="mut">{% for k,v in r.parts.items() %}{{ k }} {{ '%.2f'|format(v) }} {% endfor %}</span></td><td style="max-width:300px">{% include "_badges.html" %}</td></tr>
 {% else %}<tr><td colspan="5" class="mut">No matches yet. Try a brand or keyword hint{% if f.gender or f.size %}, or loosen the gender / size filter{% endif %}.</td></tr>{% endfor %}</tbody>
 <tbody id="none" style="display:none"><tr><td colspan="5" class="mut">No results match this gender / size. Clear a filter above.</td></tr></tbody>
-</table></div>
+</table>
+<div class="v-gal"><div class="gal" id="gal">{% for r in results %}{% set kind = 'search' %}{% set idx = loop.index0 %}{% include "_card.html" %}{% endfor %}</div>
+<div id="gnone" class="mut" style="display:none;margin-top:10px">No results match this gender / size. Clear a filter above.</div></div></div>
 <script>
 (function(){
 var tb=document.getElementById('rows'); if(!tb) return;
-var rows=[].slice.call(tb.querySelectorAll('tr.res')), none=document.getElementById('none'), cnt=document.getElementById('rcount');
+var rows=[].slice.call(tb.querySelectorAll('tr.res')), none=document.getElementById('none'), cnt=document.getElementById('rcount'),
+ gal=document.getElementById('gal'), gnone=document.getElementById('gnone'), cards=[].slice.call(gal.querySelectorAll('.gc'));
 var st={key:{{ sort|tojson }}, dir:{{ sdir|tojson }}};
 var ALIAS={'2xl':'xxl','xxxl':'3xl','one size':'os','onesize':'os','free':'os','free size':'os','small':'s','medium':'m','large':'l'};
 var SYS=/^(eu|it|fr|us|uk|jp|au|de|kr|w)\s*[:.\-]?\s*([0-9]{1,2}(?:\.5)?)$/;
@@ -64,7 +67,7 @@ function val(r,k){var v=k==='platform'?r.dataset.platform:parseFloat(r.dataset[k
 function sortRows(){var k=st.key,d=st.dir==='desc'?-1:1;
  var list=rows.slice().sort(function(a,b){var x=val(a,k),y=val(b,k);if(x===null&&y===null)return 0;if(x===null)return 1;if(y===null)return -1;
   var c=(typeof x==='string')?x.localeCompare(y):x-y;return c?c*d:(parseFloat(b.dataset.sim)-parseFloat(a.dataset.sim))});
- list.forEach(function(r){tb.appendChild(r)});
+ list.forEach(function(r){tb.appendChild(r);var c=cards[+r.dataset.i];if(c)gal.appendChild(c)});
  [].forEach.call(document.querySelectorAll('.sortbtn'),function(b){var on=b.dataset.sort===k;b.classList.toggle('on',on);
   b.setAttribute('aria-pressed',on);b.querySelector('.arr').textContent=on?(st.dir==='asc'?'▲':'▼'):'↕';
   if(b.parentNode.tagName==='TH')b.parentNode.setAttribute('aria-sort',on?(st.dir==='asc'?'ascending':'descending'):'none')});
@@ -73,8 +76,8 @@ function filt(){var g=document.getElementById('c-gender').value,want=parseWanted
  unk=document.getElementById('c-unk').checked,strict=document.getElementById('c-strict').checked,n=0,hid=0;
  rows.forEach(function(r){var ok=gOk(r.dataset.gender,g,strict),sz=true;
   if(ok&&want.length){var m=sizeOk(r.dataset.size,want);sz=(m===null)?unk:m;if(m===null&&!unk&&sz===false)hid++}
-  var show=ok&&sz;r.style.display=show?'':'none';if(show)n++});
- none.style.display=(rows.length&&!n)?'':'none';
+  var show=ok&&sz;r.style.display=show?'':'none';var c=cards[+r.dataset.i];if(c)c.style.display=show?'':'none';if(show)n++});
+ none.style.display=(rows.length&&!n)?'':'none';gnone.style.display=(rows.length&&!n)?'':'none';
  cnt.textContent='Showing '+n+' of '+rows.length+' results'+(hid?' · '+hid+' hidden: size not listed':'')}
 document.querySelectorAll('.sortbtn').forEach(function(b){b.addEventListener('click',function(){
  if(st.key===b.dataset.sort)st.dir=st.dir==='asc'?'desc':'asc';else{st.key=b.dataset.sort;st.dir=b.dataset.default}sortRows()})});

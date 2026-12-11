@@ -1,4 +1,11 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="en" data-view="{{ ds_view }}" data-img="{{ ds_img }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script>/* display prefs: server renders data-view/data-img from the ds_view / ds_img_size cookies; this restores them from localStorage
+(first visit on a device / cookie cleared) before first paint, so there is no flash of the wrong layout */
+(function(){var d=document.documentElement,q=location.search;function ck(n){var m=document.cookie.match('(?:^|; )'+n+'=([^;]*)');return m&&decodeURIComponent(m[1])}
+function put(n,v){document.cookie=n+'='+v+';path=/;max-age=31536000;SameSite=Lax'}
+try{var pv=localStorage.getItem('ds_view'),ps=localStorage.getItem('ds_img_size');
+if(!/[?&]view=/.test(q)){if(ck('ds_view')){localStorage.setItem('ds_view',d.dataset.view)}else if(pv==='gallery'||pv==='table'){d.dataset.view=pv;put('ds_view',pv)}}
+if(!/[?&]img=/.test(q)){if(ck('ds_img_size')){localStorage.setItem('ds_img_size',d.dataset.img)}else if(ps==='standard'||ps==='large'||ps==='xl'){d.dataset.img=ps;put('ds_img_size',ps)}}}catch(e){}})();</script>
 <title>{% block title %}Deal Sniper{% endblock %}</title>
 <style>
 :root{--bg:#0d0f12;--card:#161a20;--line:#262c35;--txt:#e7eaee;--mut:#8b95a3;--acc:#3ddc97;--warn:#f5b041;--bad:#ef5b5b}
@@ -17,7 +24,7 @@ th{color:var(--mut);font-weight:500;font-size:12px;text-transform:uppercase}
 .btn.sec{background:transparent;color:var(--txt);border:1px solid var(--line)}
 input,select,textarea{background:#0f1216;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px;width:100%;font:inherit}
 label{display:block;margin:8px 0 3px;color:var(--mut);font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-img.th{width:56px;height:56px;object-fit:cover;border-radius:6px;background:#222}
+img.th{object-fit:cover;border-radius:6px;background:#222}
 .flash{background:#2a2212;border:1px solid var(--warn);padding:8px 12px;border-radius:8px;margin-bottom:12px}
 .score{font-weight:700;font-size:16px}
 .badge{display:inline-block;font-size:11px;padding:1px 7px;border-radius:5px;margin:2px 3px 0 0;border:1px solid var(--line)}
@@ -27,9 +34,57 @@ img.th{width:56px;height:56px;object-fit:cover;border-radius:6px;background:#222
 .tabs a.on{background:var(--card);color:var(--txt)}
 th a.sort{color:inherit;white-space:nowrap}th a.sort:hover{color:var(--txt);text-decoration:none}th a.sort.on{color:var(--acc);font-weight:700}th .arr{opacity:.55;font-size:11px}th a.sort.on .arr{opacity:1}
 .refs img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--line);margin-right:6px}
+
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{background:transparent;color:var(--mut);border:0;border-right:1px solid var(--line);padding:4px 10px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.seg button:last-child{border-right:0}.seg button:hover{color:var(--txt)}
+.seg button[aria-pressed=true]{background:var(--acc);color:#05140d;font-weight:700}
+.dispbar{display:flex;gap:10px;align-items:center;margin-left:auto}.dispbar .lbl{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.4px}
+header{flex-wrap:wrap}
+/* image size (table thumbnails) */
+img.th{width:64px;height:64px}html[data-img=large] img.th{width:110px;height:110px}html[data-img=xl] img.th{width:160px;height:160px}
+html[data-img=large] img.th,html[data-img=xl] img.th{border-radius:8px}
+/* layout switch: both views are in the page, CSS shows one (instant toggle, nothing re-fetched) */
+html[data-view=gallery] .v-table{display:none}html[data-view=table] .v-gal{display:none}
+html[data-view=gallery] main{max-width:1560px}
+.gal{display:grid;gap:18px;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));margin-top:12px}
+html[data-img=standard] .gal{--cols:4}html[data-img=large] .gal{--cols:3}html[data-img=xl] .gal{--cols:2}
+@media(max-width:1000px){html[data-img=standard] .gal{--cols:3}html[data-img=large] .gal{--cols:2}}
+@media(max-width:640px){html[data-img=standard] .gal{--cols:2}html[data-img=large] .gal,html[data-img=xl] .gal{--cols:1}}
+.gc{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.gc:hover{border-color:#3a4350}
+.gc .ph{position:relative;display:block;aspect-ratio:4/5;background:#1b2027;overflow:hidden}
+html[data-img=xl] .gc .ph{aspect-ratio:1/1}
+.gc .ph img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .4s ease}
+.gc:hover .ph img{transform:scale(1.045)}
+.gc .noimg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:12px}
+.gc .tl,.gc .tr{position:absolute;top:9px;font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;background:rgba(13,15,18,.74);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);color:#f3f5f7;line-height:1.5}
+.gc .tl{left:9px}.gc .tr{right:9px;color:var(--acc)}
+.gc .bd{padding:11px 13px 13px;display:flex;flex-direction:column;gap:5px;flex:1}
+.gc .tt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--txt);font-weight:500;line-height:1.35;min-height:2.7em;text-decoration:none}
+.gc .tt:hover{color:var(--acc);text-decoration:none}
+.gc .pr{font-size:18px;font-weight:700;letter-spacing:.2px}.gc .pr small{font-size:12px;font-weight:400;color:var(--mut);letter-spacing:0}
+.gc .mt{font-size:12px;color:var(--mut)}
+.gc .vb{margin-top:auto;padding-top:4px;font-size:12px}
+html[data-img=large] .gc .pr{font-size:20px}html[data-img=xl] .gc .pr{font-size:24px}html[data-img=xl] .gc .tt{font-size:16px}
+.sortbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px}
+.sortbar a.sort{padding:2px 11px;border:1px solid var(--line);border-radius:20px;color:var(--mut);font-size:12px;white-space:nowrap}
+.sortbar a.sort:hover{color:var(--txt);text-decoration:none}.sortbar a.sort.on{border-color:var(--acc);color:var(--acc);font-weight:700}
+.sortbar .arr{opacity:.55;font-size:11px}.sortbar a.sort.on .arr{opacity:1}
+.optrow{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0}.optrow label{display:flex;align-items:center;gap:6px;margin:0;color:var(--txt);font-size:14px}.optrow input{width:auto}
 </style></head><body>
 <header><b>🎯 DEAL SNIPER</b><a href="{{ url_for('index') }}">Deal feed</a><a href="{{ url_for('visual_search') }}">Visual search</a>
 <a href="{{ url_for('engine') }}">Authenticity Engine</a><a href="{{ url_for('new_watch') }}">+ Watch</a><a href="{{ url_for('sources') }}">Sources</a>
-<a href="{{ url_for('feed') }}">feed.json</a><span style="margin-left:auto" class="mut">{% if is_admin %}<a href="{{ url_for('settings') }}">Alerts</a> · <a href="{{ url_for('logout') }}">log out</a>{% else %}<a class="mut" href="{{ url_for('login') }}">admin</a>{% endif %}</span></header>
+<a href="{{ url_for('feed') }}">feed.json</a><span class="dispbar" aria-label="Display"><span class="seg" role="group" aria-label="Layout" id="seg-view"><button type="button" data-ds="view" data-v="gallery" title="Product gallery: big photos">▦ Gallery</button><button type="button" data-ds="view" data-v="table" title="Compact table">☰ Table</button></span>
+<span class="seg" role="group" aria-label="Image size" id="seg-img"><button type="button" data-ds="img" data-v="standard" title="Standard images">Std</button><button type="button" data-ds="img" data-v="large" title="Large images">Large</button><button type="button" data-ds="img" data-v="xl" title="Extra-large images">XL</button></span></span>
+<span class="mut"><a class="mut" href="{{ url_for('settings') }}">Settings</a> · {% if is_admin %}<a href="{{ url_for('logout') }}">log out</a>{% else %}<a class="mut" href="{{ url_for('login') }}">admin</a>{% endif %}</span></header>
 <main>{% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}
-<p class="mut" style="margin-top:30px;font-size:12px">Deal Sniper is a portfolio project. It reads only robots.txt-allowed public pages and official APIs, politely. "Verified Lead" means the Authenticity Engine found nothing suspicious, not that an item is authenticated. Always check before you buy.</p></main></body></html>
+<p class="mut" style="margin-top:30px;font-size:12px">Deal Sniper is a portfolio project. It reads only robots.txt-allowed public pages and official APIs, politely. "Verified Lead" means the Authenticity Engine found nothing suspicious, not that an item is authenticated. Always check before you buy.</p></main><script>
+(function(){var d=document.documentElement,KEY={view:['ds_view','data-view'],img:['ds_img_size','data-img']};
+function paint(){[].forEach.call(document.querySelectorAll('[data-ds]'),function(b){b.setAttribute('aria-pressed',d.getAttribute(KEY[b.dataset.ds][1])===b.dataset.v)});
+ [].forEach.call(document.querySelectorAll('input[data-dsr]'),function(i){i.checked=d.getAttribute(KEY[i.dataset.dsr][1])===i.value})}
+function setPref(kind,v){var k=KEY[kind];d.setAttribute(k[1],v);document.cookie=k[0]+'='+v+';path=/;max-age=31536000;SameSite=Lax';try{localStorage.setItem(k[0],v)}catch(e){}paint()}
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-ds]');if(b){e.preventDefault();setPref(b.dataset.ds,b.dataset.v)}});
+document.addEventListener('change',function(e){var i=e.target;if(i.dataset&&i.dataset.dsr)setPref(i.dataset.dsr,i.value)});
+paint()})();
+</script></body></html>

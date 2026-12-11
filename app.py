@@ -1,5 +1,5 @@
 """Deal Sniper web app: public, read-mostly, rate-limited by IP hash."""
-import hashlib, json, os, secrets, threading, time
+import hashlib, json, os, re, secrets, threading, time
 from functools import wraps
 from urllib.parse import urlencode
 
@@ -53,6 +53,36 @@ def admin(f):
     return w
 
 
+VIEWS = ("gallery", "table")
+IMG_SIZES = ("standard", "large", "xl")
+DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
+DISPLAY_MAX_AGE = 365 * 86400
+
+
+def display_prefs():
+    """(view, img_size): ?view= / ?img= override > ds_view / ds_img_size cookies > defaults. Public, no login."""
+    v = request.args.get("view") or request.cookies.get("ds_view")
+    i = request.args.get("img") or request.cookies.get("ds_img_size")
+    return (v if v in VIEWS else DEFAULT_VIEW), (i if i in IMG_SIZES else DEFAULT_IMG)
+
+
+@app.template_filter("hires")
+def hires(u):
+    """Bigger variant of a listing photo for the gallery, only for CDNs where the larger size is verified to exist.
+    (Stored URLs are untouched: CLIP embeddings are keyed on them.)"""
+    if not u or not isinstance(u, str):
+        return u
+    if "img.fril.jp/img/" in u:
+        return re.sub(r"(img\.fril\.jp/img/\d+/)m/", r"\1l/", u)
+    if "media.bunjang.co.kr/" in u:
+        return u.replace("_w360.", "_w840.")
+    if "ec.2ndstreetusa.com/cdn/shop/" in u:
+        return u.replace("width=400", "width=800")
+    if "auc-pctr.c.yimg.jp/" in u:
+        return u.replace("w=300&h=300", "w=800&h=800")
+    return u
+
+
 @app.context_processor
 def ctx():
     def sort_header(key, label=None):
@@ -66,7 +96,8 @@ def ctx():
     def keep_args():
         """Hidden-input pairs: every current arg except the gender/size facets (the form re-supplies those)."""
         return [(k, v) for k, v in request.args.items(multi=True) if k not in ("gender", "size", "strict", "unk")]
-    return {"is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+    ds_view, ds_img = display_prefs()
+    return {"ds_view": ds_view, "ds_img": ds_img, "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
             "size_suggestions": facets.SIZE_SUGGESTIONS}
@@ -476,8 +507,21 @@ def _api_search(j, live):
 
 
 @app.route("/settings", methods=["GET", "POST"])
-@admin
 def settings():
+    """Display preferences are public (cookie only). Alert destinations stay admin-only."""
+    if request.method == "POST" and request.form.get("display"):
+        v, i = request.form.get("view"), request.form.get("img_size")
+        v = v if v in VIEWS else DEFAULT_VIEW
+        i = i if i in IMG_SIZES else DEFAULT_IMG
+        flash("Display preferences saved.")
+        resp = redirect(url_for("settings"))
+        resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+        resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+        return resp
+    if request.method == "POST" and not is_admin():
+        if not ADMIN_PW:
+            abort(403)
+        return redirect(url_for("login", next=request.path))
     if request.method == "POST":
         for k in ("discord_webhook", "generic_webhook"):
             v = request.form.get(k, "").strip()
