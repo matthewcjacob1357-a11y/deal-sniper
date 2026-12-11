@@ -1,5 +1,5 @@
 """Automatic English translation (JP/KR -> EN) across the whole site. No network: the remote endpoint is faked."""
-import json, os, re, sys, time, urllib.error
+import json, os, re, sys, time, urllib.error, urllib.parse
 from html import unescape
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -197,6 +197,20 @@ def test_mymemory_provider_parses_quota_and_confidence(monkeypatch):
     assert T.mymemory(["ステューシー ジャケット", "謎"], "ja", 5) == ["Stussy & Co jacket", None]
     with pytest.raises(T._Quota):
         T.mymemory(["ステューシー ジャケット"], "ja", 5)
+
+
+def test_mozhi_provider_batches_in_chunks_and_checks_count(monkeypatch):
+    urls = []
+    def fake_http(url, data, timeout, headers=None):
+        urls.append(url)
+        n = len(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["text"][0].split("\n"))
+        return json.dumps({"translated-text": "\n".join(f"EN {i} " for i in range(n))})
+    monkeypatch.setattr(T, "_http", fake_http)
+    out = T.mozhi([f"ジャケット{i}" for i in range(19)], "ja", 10)
+    assert len(out) == 19 and len(urls) == 3 and out[0] == "EN 0"               # 8 + 8 + 3 titles
+    monkeypatch.setattr(T, "_http", lambda *a, **k: json.dumps({"translated-text": "just one"}))
+    with pytest.raises(T._Remote):
+        T.mozhi(["a１", "b２"], "ja", 5)
 
 
 def test_count_mismatch_splits_batch_then_falls_back(remote):

@@ -337,6 +337,34 @@ def dict_chrome(texts, sl, timeout):
     return [str(x) for x in j]
 
 
+MOZHI_HOSTS = tuple(h for h in os.environ.get("DS_MOZHI_HOSTS", "mozhi.pussthecat.org").split(",") if h)
+
+
+def mozhi(texts, sl, timeout):
+    """A public Mozhi instance (open-source Google-Translate front end, no key). GET, so sub-batches of <= 8 titles."""
+    out, t_end = [], time.time() + timeout
+    for i in range(0, len(texts), 8):
+        part = texts[i:i + 8]
+        last = None
+        for host in MOZHI_HOSTS:
+            url = f"https://{host}/api/translate?" + urllib.parse.urlencode({"engine": "google", "from": sl, "to": "en", "text": "\n".join(part)})
+            try:
+                j = json.loads(_http(url, None, max(1.5, t_end - time.time()), {"Content-Type": "application/json"}))
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    raise
+                last = e
+                continue
+            res = [x.strip() for x in str(j.get("translated-text") or "").split("\n")]
+            if len(res) == len(part):
+                out += res
+                break
+            last = _Remote("mozhi: count mismatch")
+        else:
+            raise last or _Remote("mozhi: no host")
+    return out
+
+
 def mymemory(texts, sl, timeout, deadline=None):
     """api.mymemory.translated.net (anonymous: ~5,000 chars/day per IP, 500 bytes per query): one request per title.
     Returns None for titles it could not do (out of time / low-confidence match)."""
@@ -363,7 +391,7 @@ def unescape_html(s):
     return html.unescape(s)
 
 
-ENDPOINTS = (gtx, gtx_web, dict_chrome, mymemory)
+ENDPOINTS = (gtx, gtx_web, dict_chrome, mozhi, mymemory)
 
 
 def _fail(fn, why, cool):
@@ -399,7 +427,11 @@ def _call(texts, sl, deadline):
         try:
             out = fn(texts, sl, min(left, 8))
         except urllib.error.HTTPError as e:   # Google's 429 arrives as a 302 to the 'sorry' page, then 429
-            _fail(fn, f"HTTP {e.code}", COOLDOWN if e.code in (429, 403, 503) else 0)
+            try:
+                body = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", e.read(600).decode("utf-8", "replace")))[:140]
+            except Exception:
+                body = ""
+            _fail(fn, f"HTTP {e.code} {e.headers.get('Retry-After', '') if e.headers else ''} {body}".strip(), COOLDOWN if e.code in (429, 403, 503) else 0)
             last_err = e
             continue
         except _Quota as e:
