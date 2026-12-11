@@ -4,7 +4,7 @@ from functools import wraps
 
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for)
 
-from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, vision
+from dealsniper import alerts, authenticity, db, scan, scoring, search, seeds, sorting, vision
 from dealsniper.sources import STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -50,7 +50,10 @@ def admin(f):
 
 @app.context_processor
 def ctx():
-    return {"is_admin": is_admin(), "clip": vision.clip_available()}
+    def sort_header(key, label=None):
+        return sorting.header(key, *sorting.parse(request.args), request.path, request.args, label)
+    return {"is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+            "sort_columns": sorting.COLUMNS}
 
 
 @app.template_filter("money")
@@ -121,12 +124,14 @@ def index():
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
+    sort, sdir = sorting.parse(request.args)
+    deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
         d["is_alert"] = bool(d["math"].get("market")) and scoring.is_alert(d["math"], watches.get(d["watch_id"], {}))
     with db.conn() as c:
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
         f = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
-    return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche,
+    return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
                            running=_running, nq=q, nf=f)
 
 
@@ -145,8 +150,11 @@ def watch(wid):
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
+    sort, sdir = sorting.parse(request.args)
+    good = sorting.sort_rows(good, sort, sdir)
+    bad = sorting.sort_rows(bad, sort, sdir)
     w["status"] = json.loads(w.get("last_status") or "{}")
-    return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, base=base,
+    return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, base=base, sort=sort, sdir=sdir,
                            running=_running, refs=refs, n_good=len(good), n_bad=len(bad))
 
 
@@ -368,9 +376,12 @@ def settings():
 def feed():
     rows = scan.top_deals(request.args.get("watch", type=int), limit=min(100, request.args.get("limit", 50, type=int)),
                           min_score=request.args.get("min_score", 0, type=float))
+    sort, sdir = sorting.parse(request.args)
+    rows = sorting.sort_rows(rows, sort, sdir)
     keep = ("watch", "platform", "title", "price", "shipping", "condition", "size", "url", "image", "location",
             "first_seen", "score", "math", "verdict", "auth_score", "reasons")
-    return jsonify({"generated": time.time(), "deals": [{k: r.get(k) for k in keep} for r in rows]})
+    return jsonify({"generated": time.time(), "sort": sort, "dir": sdir,
+                    "deals": [{k: r.get(k) for k in keep} for r in rows]})
 
 
 @app.route("/sources")
