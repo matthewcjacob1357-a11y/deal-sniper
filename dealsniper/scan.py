@@ -61,7 +61,11 @@ def photo_history(exclude_ids, days=60):
     return [r for r in rows if r["listing_id"] not in exclude_ids]
 
 
+STAGE = {"s": "idle"}
+
+
 def _mem(watch, stage):
+    STAGE["s"] = f"scan {watch.get('id')} {stage}"
     log.warning("scan %s %s: rss=%sMB", watch.get("id"), stage, vision.rss_mb())
 
 
@@ -113,8 +117,11 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
     ids = {l["id"] for l in listings}
     hist_comps = [r["price"] for r in hist_rows if r["id"] not in ids]
     pre_base = scoring.baseline(scoring.comp_pool(hist_rows, watch), watch.get("ask_to_sale"))
-    verdicts = authenticity.assess(listings, watch, history=photo_history(ids), refs=refs,
+    hist = photo_history(ids)
+    _mem(watch, f"history {len(hist)} refs {len(refs)}")
+    verdicts = authenticity.assess(listings, watch, history=hist, refs=refs,
                                    comp_prices=hist_comps, market=pre_base.get("ask_median"))
+    _mem(watch, "assessed")
     rejected, counts = {}, {}
     with db.conn() as c:
         for l in listings:
@@ -184,6 +191,8 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
             status["note"] = "first scan builds the comp pool; alerts start next scan"
         status["verdicts"] = counts
         c.execute("UPDATE watches SET last_scan=?, last_status=? WHERE id=?", (now, json.dumps(status), watch["id"]))
+    _mem(watch, "saved")
+    STAGE["s"] = "idle"
     sent = []
     for l, m, why, v in new_deals:
         if send_alerts:

@@ -474,6 +474,19 @@ def _inline_poller():
         time.sleep(60)
 
 
+def _mem_sampler():
+    """Logs RSS once a second while it is high, with what the process is doing (free-tier OOM forensics)."""
+    last = 0
+    while True:
+        r = vision.rss_mb() or 0
+        if r >= 360 and (r - last >= 15 or r < last - 15):
+            app.logger.warning("rss=%sMB stage=%s threads=%s", r, scan.STAGE["s"], threading.active_count())
+            last = r
+        time.sleep(1)
+
+
+threading.Thread(target=_mem_sampler, daemon=True).start()
+
 if os.environ.get("DS_INLINE_POLLER") == "1":
     threading.Thread(target=_inline_poller, daemon=True).start()
 
