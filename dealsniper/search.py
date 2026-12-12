@@ -15,7 +15,7 @@ import numpy as np
 
 from . import db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, translate, vision
 from .fetch import Blocked
-from .sources import SOURCES
+from .sources import SOURCES, ebay_enabled
 
 LIVE_MAX = 24            # thumbnails embedded per live search
 LIVE_PER_SOURCE = 14
@@ -193,6 +193,8 @@ def plan_live(tags=None, hint="", product=None):
         queries["rakuma"] = {"query": q_jp, **({"brand": brx} if brx else {})}
     if info and info.get("known"):
         queries["vsp"] = {"query": q_en, "brand": brx}
+    if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
+        queries["ebay"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
     suspect = None
     if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
@@ -206,7 +208,7 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp"}
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay"}
 
 
 def _run_source(name, params):

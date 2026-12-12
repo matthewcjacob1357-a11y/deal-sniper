@@ -26,3 +26,5 @@ services:
         sync: false
       - key: EBAY_CLIENT_SECRET
         sync: false
+      - key: EBAY_VERIFICATION_TOKEN
+        sync: false        # eBay account-deletion webhook token (32-80 chars: letters, digits, _ -)

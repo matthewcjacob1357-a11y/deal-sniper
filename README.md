@@ -32,7 +32,34 @@ dsvenv/bin/python -m pytest -q
 dsvenv/bin/python poller.py --once --force --no-alerts
 dsvenv/bin/flask --app app run
 ```
-Environment variables: `DATABASE_URL` (Postgres, optional), `DS_ADMIN_PASSWORD`, `DS_SECRET_KEY`, `DS_IP_SALT`, `DS_INLINE_POLLER=1`, `DISCORD_WEBHOOK_URL`, `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET`, `DS_DISABLE_CLIP=1`.
+Environment variables: `DATABASE_URL` (Postgres, optional), `DS_ADMIN_PASSWORD`, `DS_SECRET_KEY`, `DS_IP_SALT`, `DS_INLINE_POLLER=1`, `DISCORD_WEBHOOK_URL`, `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET`/`EBAY_VERIFICATION_TOKEN` (see below), `DS_DISABLE_CLIP=1`.
+
+## Turning on eBay (free Browse API)
+eBay's search pages are robots-disallowed, so eBay runs only through its official Browse API. Keys are free
+(5,000 calls a day by default; a 30-minute poll of the 12 starter watches uses about 600).
+
+1. **Developer account.** Sign up at developer.ebay.com with any eBay account and wait for the approval email
+   (usually within a business day).
+2. **Webhook token first.** eBay keeps a Production keyset disabled until the app answers its Marketplace Account
+   Deletion check. Make a random token of 32-80 letters, digits, `_` or `-` (e.g. `python -c "import secrets;
+   print(secrets.token_urlsafe(48))"`), add it in Render > deal-sniper > Environment as `EBAY_VERIFICATION_TOKEN`,
+   and deploy.
+3. **Point eBay at it.** In the developer portal: Application Keys > Production > Notifications (Marketplace
+   Account Deletion). Enter an alert email, the endpoint `https://deal-sniper-8yzt.onrender.com/ebay/account-deletion`
+   and the same token, then Save. eBay calls the endpoint and shows a green check when the challenge passes.
+   (If you ever serve the app from another URL, set `EBAY_DELETION_ENDPOINT` to the exact URL you registered.)
+4. **Copy the Production keys.** On Application Keys > Production copy the App ID (Client ID) and Cert ID
+   (Client Secret) into Render as `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`, and deploy. Use Production, not Sandbox.
+5. **Check.** `/healthz` shows `"ebay": {"keys": true, "deletion_webhook": true}`, `/sources` shows eBay as live, and
+   on that boot every starter watch gets an eBay search once (`seeds_v5_ebay`). New watches and image searches add
+   eBay automatically when a brand is known. A watch's status shows `blocked: eBay rejected the API keys` if the
+   keyset is wrong or still disabled.
+
+What it fetches: US-located Buy It Now / Best Offer items in Clothing, Shoes & Accessories (auction-only items are
+skipped because their price is just the current bid), newest first, filtered to the watch's brand. eBay items are
+US comps like Grailed and Poshmark; the seller's stated shipping (cheapest option, quoted to a generic US ZIP,
+`DS_EBAY_ZIP`, default 10001) is used, and calculated-at-checkout shipping falls back to the watch's default.
+Only the seller name is stored, and the deletion webhook blanks it when eBay says that account was closed.
 
 ## Being polite
 Deal Sniper honours robots.txt, keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.

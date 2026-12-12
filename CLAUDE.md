@@ -29,7 +29,7 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 - `dealsniper/sources.py` — 7 active free scrapers:
   - Domestic US (used for market comps): **Grailed**, **Poshmark**, **2nd Street USA**
   - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**
-  - eBay is wired and waiting on free API keys. See `research/MARKETPLACES.md` for audited sites.
+  - **eBay** (official Browse API, US comp) is built and turns on when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are set; `/ebay/account-deletion` answers eBay's required account-deletion webhook (`EBAY_VERIFICATION_TOKEN`). Setup steps in README "Turning on eBay". See `research/MARKETPLACES.md` for audited sites.
 - `dealsniper/db.py` — Dual SQLite/Postgres data layer (`listings`, `watches`, `translations`, safe boot migrations).
 - `dealsniper/authenticity.py` & `dealsniper/scoring.py` — Authenticity checks, red-flag scoring, comp pricing.
 - `dealsniper/facets.py`, `dealsniper/filters.py`, `dealsniper/sorting.py` — Gender inference (EN/JP/KR), size matching, keyword (`q`) + price-range filters, sorting.

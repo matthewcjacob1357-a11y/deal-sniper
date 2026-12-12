@@ -133,6 +133,28 @@ for _s in SEEDS:
     if _s["name"] in MARKETPLACES_V3:
         _s["sources"], _s["must_include"] = _merge_v3(_s, MARKETPLACES_V3[_s["name"]])
 
+# v5: eBay (official Browse API) once free keys are set. English brand + item query, brand regex on the title.
+EBAY_V5 = {
+    "Maison Margiela GAT (Replica sneakers)": ("maison margiela replica gat", "margiela"),
+    "Rick Owens Geobasket": ("rick owens geobasket", "rick"),
+    "Arc'teryx Alpha SV jacket": ("arcteryx alpha sv jacket", "arc"),
+    "Rick Owens DRKSHDW Ramones": ("rick owens drkshdw ramones", "rick"),
+    "Stone Island Shadow Project / Ghost": ("stone island shadow project", "stone"),
+    "Bottega Veneta coats": ("bottega veneta coat", "bottega"),
+    "Prada America's Cup sneakers": ("prada americas cup", "prada"),
+    "Acne Studios leather jackets": ("acne studios leather jacket", "acne"),
+    "Stüssy hoodies": ("stussy hoodie", "stussy"),
+    "Maison Mihara Yasuhiro sneakers": ("maison mihara yasuhiro", "mihara"),
+    "Carhartt WIP Detroit jacket": ("carhartt detroit jacket", "carhartt"),
+    "Yohji Yamamoto Pour Homme coats & jackets": ("yohji yamamoto pour homme", "yohji"),
+}
+
+
+def ebay_source(name):
+    q = EBAY_V5.get(name)
+    return {"query": q[0], "brand": _B[q[1]]} if q else None
+
+
 # Starter watches that were paused in v1 and are switched on once by the v2 migration.
 ENABLE_V2 = ["Rick Owens DRKSHDW Ramones", "Stone Island Shadow Project / Ghost", "Bottega Veneta coats"]
 
@@ -187,4 +209,24 @@ def seed(db):
             if fix:
                 db.save_watch({"sources": fix[0], "must_include": fix[1]}, w["id"])
         db.set_setting("seeds_v4_jp_sources", "1")
+    add_ebay(db)
     return added
+
+
+def add_ebay(db):
+    """Once, after the eBay keys first appear: give each starter watch its eBay search (never overwrites an existing
+    eBay source; watches an admin deleted stay deleted). Without keys nothing is recorded, so it runs on the next boot
+    that has them."""
+    from .sources import ebay_enabled
+    if not ebay_enabled() or db.get_setting("seeds_v5_ebay") == "1":
+        return 0
+    n = 0
+    for w in db.get_watches():
+        src = dict(w.get("sources") or {})
+        e = ebay_source(w["name"])
+        if e and "ebay" not in src:
+            src["ebay"] = e
+            db.save_watch({"sources": src}, w["id"])
+            n += 1
+    db.set_setting("seeds_v5_ebay", "1")
+    return n
