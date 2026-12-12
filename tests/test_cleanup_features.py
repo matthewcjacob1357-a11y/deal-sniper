@@ -185,7 +185,7 @@ def test_save_and_zoom_controls_on_every_listing_view(client, search_app):
     h = get(c, "/")
     m = re.search(r'<span class="acts" data-l="([^"]*)"', h)
     data = json.loads(unescape(m.group(1)))
-    assert set(data) == {"url", "title", "price", "image", "platform", "size", "gender"} and data["url"].startswith("https://e.com/")
+    assert set(data) - {"size_eq"} == {"url", "title", "price", "image", "platform", "size", "gender"} and data["url"].startswith("https://e.com/")
     assert 'class="zm thb"' in h and 'class="zm"' in h            # photo-zoom on thumbnails and gallery cards
     s = c.post_search().get_data(as_text=True)
     assert s.count('class="sv"') == 6 and s.count('class="sv sv-s"') == 6

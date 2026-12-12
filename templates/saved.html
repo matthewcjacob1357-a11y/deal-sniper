@@ -13,7 +13,7 @@ var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-
 function web(u){return /^https?:\/\//i.test(u||'')}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function money(p){return p==null?'—':'$'+Math.round(p).toLocaleString('en-US')}
-function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size:''].filter(Boolean).join(' · ')}
+function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size+(l.size_eq?' ('+l.size_eq+')':''):l.size_eq?'size '+l.size_eq:''].filter(Boolean).join(' · ')}
 function ago(t){var s=Math.max(0,(Date.now()-(t||0))/1000);return s<90?'just now':s<5400?Math.round(s/60)+'m ago':s<172800?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
 function tp(l){if(window.DS.dt(l)===(l.title||''))return null;var p=el('span','pill tr','EN');p.title='Original: '+l.title;return p}
 function link(l,c){var a=el('a',c,window.DS.dt(l)||l.url);if(window.DS.dt(l)!==(l.title||'')){a.title='Original: '+l.title}if(web(l.url)){a.href=l.url;a.target='_blank';a.rel='noopener'}return a}

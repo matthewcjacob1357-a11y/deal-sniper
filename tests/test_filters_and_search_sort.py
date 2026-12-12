@@ -135,7 +135,8 @@ def test_size_match_multi_system_and_unknown():
     assert size_match({"size": "", "title": "Rick Owens tee $42"}, "42") is None   # price is not a size
     assert size_match({"size": "", "title": "Rick Owens tee, 2042 edition"}, "42") is None
     assert size_match({"size": "9.5", "title": ""}, "9") is False
-    assert size_match({"size": "10", "title": "Geobasket 43"}, "43") is False       # the size field wins over the title
+    assert size_match({"size": "10", "title": "Geobasket 40"}, "40") is False       # the size field wins over the title
+    assert size_match({"size": "10", "title": "Geobasket 40"}, "43") is True        # ...and US 10 converts to about EU 43
 
 
 def test_watch_sizes_use_same_matcher():
