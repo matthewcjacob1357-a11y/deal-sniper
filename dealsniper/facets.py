@@ -3,6 +3,8 @@
 * infer_gender(listing) -> "mens" | "womens" | "unisex" | "unknown"
 * size_tokens(text) / size_match(listing, wanted) -> reliable size matching (letters, EU/US/IT/JP
   shoe + clothing sizes, waist sizes) that never reads a price or a year as a size.
+* Shoe sizes convert across US men's / US women's / EU / UK / JP cm / KR mm (via foot length), and clothing numbers
+  (IT 48, JP 2, KR 95, KR women's 66, 9号) convert to letter sizes, so 'US 9' finds 'EU 42', '27cm' and '270'.
 * parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1`, `q=`, `min_price=`, `max_price=` query parameters used by
   `/`, `/feed.json`, `/watch/<id>`, `/search` and `/api/search`."""
 import re
@@ -99,15 +101,24 @@ _LETTER_RX = (r"xxxxl|xxxl|xxxs|xxl|xxs|[234]xl|[23]xs|xl|xs|x-small|x-large|xx-
               r"small|medium|large|s|m|l")
 _SYS = r"eu|it|fr|us|uk|jp|au|de|kr|w"
 _ONE = re.compile(r"(?<![a-z0-9])(?:one[ -]?size|free[ -]?size|os|osfa|フリー(?:サイズ)?|ワンサイズ|프리(?:사이즈)?|free)(?![a-z0-9])", re.I)
-_PRICEY = r"(?<![\d.$¥€£￥/#\-])"      # not preceded by a digit, decimal point, currency sign, '/', '#' or '-'
-_NOT_UNIT = r"(?![\d])(?!\s*(?:/\d|%|mm\b|gb\b|oz\b|ml\b|inch|in\b|\"|yr|years?|k\b|円|ドル|usd|jpy|¥))"
+_PRICEY = r"(?<![\d.$¥€£￥₩/#\-])"      # not preceded by a digit, decimal point, currency sign, '/', '#' or '-'
+_NOT_UNIT = r"(?![\d])(?!\s*(?:/\d|%|mm\b|㎜|gb\b|oz\b|ml\b|inch|in\b|\"|yr|years?|k\b|円|원|만|ドル|usd|jpy|krw|¥|,\d))"
 _WAIST_INSEAM = re.compile(r"(?<![\d.])(\d{2})\s*[x×]\s*\d{2}(?![\d])", re.I)
-_CM = re.compile(r"(?<![\d.])(\d{2}(?:\.\d)?)\s*cm\b", re.I)
+_CM = re.compile(r"(?<![\d.])(\d{2}(?:\.\d)?)\s*(?:cm\b|㎝|センチ)", re.I)
+# Korean shoe sizes are millimetres ('270', '270mm', 'KR 270', '사이즈 270'); 85-115 are Korean clothing sizes (95 = M)
+_MM = re.compile(r"(?<![\d.,])(\d{3})\s*(?:mm\b|㎜|미리)", re.I)
+_KR3 = re.compile(r"(?:(?<![a-z])kr|size|sz|サイズ|사이즈|호)\s*[:.\-]?\s*(\d{3})(?![\d,.])", re.I)
+# gendered US shoe sizes: 'M9', 'W8', 'US W 8', "men's 9", "women's 8.5", 'wmns 7'
+_GENDERED = re.compile(r"(?:(?<![a-z])us\s*(m|w)\s*[:.\-]?\s*|(?<![a-z])(m|w)(?=\d)|"
+                       r"(?<![a-z])(men'?s|mens|wmns?|women'?s|womens)\s*(?:us\s*)?(?:size\s*)?[:.\-]?\s*)"
+                       r"(\d{1,2}(?:\.5)?)" + _NOT_UNIT + r"(?![a-z])", re.I)
+_GO = re.compile(r"(?<![\d.])(\d{1,2})\s*号")      # Japanese women's dress sizes (7号, 9号, 11号)
 _PREFIXED = re.compile(r"(?<![a-z])(" + _SYS + r")\s*[:.\-]?\s*(\d{1,2}(?:\.5)?)" + _NOT_UNIT, re.I)
 _SUFFIXED = re.compile(_PRICEY + r"(\d{1,2}(?:\.5)?)\s*(eu|it|us|uk|jp|fr)(?![a-z])", re.I)
 _SIZE_WORD = re.compile(r"(?<![a-z])(?:size|sz|sze|sizes|taille|サイズ|사이즈|tag(?:ged)?)\s*[:.\-]?\s*(\d{1,2}(?:\.5)?)" + _NOT_UNIT, re.I)
 _SEASON = re.compile(r"(?:\b(?:ss|fw|aw|s/s|f/w|a/w|pre|cruise|resort|no\.?|vol\.?|ver\.?|v)\s*'?\s*$)", re.I)
 _BARE = re.compile(_PRICEY + r"(?<![a-z])(\d{2}(?:\.5)?)" + _NOT_UNIT + r"(?![a-z])")
+_BARE3 = re.compile(_PRICEY + r"(?<![a-z])(\d{3})" + _NOT_UNIT + r"(?![a-z])")
 
 
 def _num(v):
@@ -120,13 +131,21 @@ def _letters(t, out):
         out.add(("", _LETTERS.get(m.group(1).replace(" ", "-"), _LETTERS.get(m.group(1), m.group(1).upper()))))
 
 
-def size_tokens(text, field=False):
-    """Set of (system, value) tokens: ('', 'M'), ('eu', '42'), ('us', '9.5'), ('', '32') waist, ('cm', '27.5').
-    field=True: `text` is a dedicated size field (any short number counts). field=False: `text` is a
-    free-text title, so a number only counts when it is marked as a size ('size 42', 'EU 42', 'W32',
-    '42 EU') or is a bare 2-digit size at a plausible spot; prices, years, season codes and
-    measurements are ignored."""
-    t = (text or "").lower().replace("＋", "+")
+def _kr3(v, out):
+    """3-digit Korean size: 200-330 mm shoes or 85-115 clothing (multiples of 5)."""
+    n = int(v)
+    if n % 5 == 0 and (200 <= n <= 330 or 85 <= n <= 115):
+        out.add(("kr", str(n)))
+
+
+def size_tokens(text, field=False, shoe=False):
+    """Set of (system, value) tokens: ('', 'M'), ('eu', '42'), ('us', '9.5'), ('usw', '8'), ('', '32') waist,
+    ('cm', '27.5'), ('kr', '270'). field=True: `text` is a dedicated size field (any short number counts).
+    field=False: `text` is a free-text title, so a number only counts when it is marked as a size ('size 42',
+    'EU 42', 'W32', '42 EU', '27cm', '270mm') or is a bare 2-digit size at a plausible spot; prices, years,
+    season codes and measurements are ignored. shoe=True (the listing is footwear): a bare 3-digit Korean
+    millimetre size in a title ('지오바스켓 270') counts too."""
+    t = (text or "").lower().replace("＋", "+").replace("．", ".")
     out = set()
     if not t.strip():
         return out
@@ -136,18 +155,37 @@ def size_tokens(text, field=False):
     for m in _CM.finditer(t):
         out.add(("cm", _num(m.group(1))))
     t = _CM.sub(" ", t)
+    for rx in (_MM, _KR3):
+        for m in rx.finditer(t):
+            _kr3(m.group(1), out)
+        t = rx.sub(" ", t)
+    for m in _GO.finditer(t):
+        out.add(("jpw", m.group(1)))
+    t = _GO.sub(" ", t)
     for m in _WAIST_INSEAM.finditer(t):
         out.add(("", _num(m.group(1))))
         out.add(("w", _num(m.group(1))))
     t = _WAIST_INSEAM.sub(" ", t)
-    for rx in (_PREFIXED,):
-        for m in rx.finditer(t):
-            if field or float(m.group(2)) >= 1:
-                sys_, v = m.group(1).lower(), _num(m.group(2))
-                out.add(("w", v) if sys_ == "w" else (sys_, v))
-                if sys_ == "w":
-                    out.add(("", v))
-        t = rx.sub(" ", t)
+
+    def gendered(m):
+        g = (m.group(1) or m.group(2) or m.group(3) or "").lower()
+        v = float(m.group(4))
+        if not 3 <= v <= 17:
+            return m.group(0)
+        out.add(("usw" if g.startswith("w") else "us", _num(m.group(4))))
+        return " "
+    t = _GENDERED.sub(gendered, t)
+    for m in _PREFIXED.finditer(t):
+        if field or float(m.group(2)) >= 1:
+            sys_, v = m.group(1).lower(), _num(m.group(2))
+            if sys_ == "w" and float(v) < 20:          # 'W8' is a women's shoe size, 'W32' a waist
+                out.add(("usw", v))
+            elif sys_ == "w":
+                out.add(("w", v))
+                out.add(("", v))
+            else:
+                out.add((sys_, v))
+    t = _PREFIXED.sub(" ", t)
     for m in _SUFFIXED.finditer(t):
         out.add((m.group(2).lower(), _num(m.group(1))))
     t = _SUFFIXED.sub(" ", t)
@@ -157,35 +195,197 @@ def size_tokens(text, field=False):
     if field:
         for m in re.finditer(_PRICEY + r"(?<![a-z])(\d{1,2}(?:\.5)?)" + _NOT_UNIT + r"(?![a-z])", t):
             out.add(("", _num(m.group(1))))
+        for m in _BARE3.finditer(t):
+            _kr3(m.group(1), out)
         _letters(t, out)
     else:
         for m in _BARE.finditer(t):
             if _SEASON.search(t[:m.start()]) or not (28 <= float(m.group(1)) <= 52):
                 continue
             out.add(("", _num(m.group(1))))
+        if shoe:
+            for m in _BARE3.finditer(t):
+                if 220 <= int(m.group(1)) <= 310 and not _SEASON.search(t[:m.start()]):
+                    _kr3(m.group(1), out)
         # standalone letter size in a title only when it is a clear size token (not a stray 'm'/'l'/'s')
         for m in re.finditer(r"(?<![a-z0-9'])(xxxs|xxs|xs|xl|xxl|xxxl|[23]xl|small|medium|large)(?![a-z0-9])", t):
             out.add(("", _LETTERS[m.group(1)]))
         for m in re.finditer(r"(?:size|sz|taille|サイズ|사이즈)\s*[:.\-]?\s*(" + _LETTER_RX + r")(?![a-z0-9])", t):
             out.add(("", _LETTERS.get(m.group(1), m.group(1).upper())))
-        for m in re.finditer(r"(?<![a-z0-9'\-])(s|m|l)(?:\s*$|\s*[\)\]/\-])", t):   # trailing 'M' as in "Jacket M"
+        for m in re.finditer(r"(?<![a-z0-9'])(s|m|l)(?:\s*$|\s*[\)\]/\-])", t):   # trailing 'M' as in "Jacket M"
             out.add(("", m.group(1).upper()))
     return out
 
 
+# ---------------------------------------------------------------- size conversion
+# Every shoe size is turned into an approximate foot length in cm so sizes from different systems can be compared:
+# cm = slope * value + offset, accepted only inside [lo, hi]. Anchors: US men's 9 = UK 8 = EU 42 = 27 cm = KR 270;
+# US women's = US men's + 1.5. Brands disagree by about half a size, so two sizes from *different* systems match
+# when they are within SHOE_TOL cm; two sizes in the *same* system must be equal (US 9 never matches US 9.5).
+SHOE_SYSTEMS = {"us": (1.0, 18.0, 3, 16), "usw": (1.0, 16.5, 4, 17.5), "uk": (1.0, 19.0, 2, 15),
+                "eu": (0.8, -6.6, 34, 50), "cm": (1.0, 0.0, 20, 33), "kr": (0.1, 0.0, 200, 330)}
+SHOE_TOL = 0.45
+SHOE_LABELS = (("us", "US"), ("usw", "US W"), ("eu", "EU"), ("uk", "UK"), ("cm", "JP"), ("kr", "KR"))
+
+# Clothing: numeric systems -> letter size (tops / outerwear / knits; never bottoms or shoes).
+MENS_LETTERS = {
+    "it": {44: "XS", 46: "S", 48: "M", 50: "L", 52: "XL", 54: "XXL", 56: "3XL"},      # IT / EU / FR menswear
+    "jp": {0: "XS", 1: "S", 2: "M", 3: "L", 4: "XL", 5: "XXL"},                       # JP 1-5 (Visvim, Kapital, Sacai...)
+    "kr": {85: "XS", 90: "S", 95: "M", 100: "L", 105: "XL", 110: "XXL", 115: "3XL"},  # KR chest sizes
+}
+WOMENS_LETTERS = {
+    "it": {38: "XS", 40: "S", 42: "M", 44: "L", 46: "XL", 48: "XXL"},
+    "fr": {34: "XS", 36: "S", 38: "M", 40: "L", 42: "XL", 44: "XXL"},
+    "us": {0: "XS", 2: "XS", 4: "S", 6: "S", 8: "M", 10: "M", 12: "L", 14: "L", 16: "XL"},
+    "jp": {0: "XS", 1: "S", 2: "M", 3: "L", 4: "XL", 5: "XXL"},
+    "jpw": {5: "XS", 7: "S", 9: "M", 11: "L", 13: "XL", 15: "XXL"},                   # 7号 / 9号 / 11号
+    "kr": {44: "XS", 55: "S", 66: "M", 77: "L", 88: "XL", 85: "XS", 90: "S", 95: "M", 100: "L", 105: "XL"},
+}
+_SYS_ALIAS = {"eu": "it", "de": "it"}           # clothing: EU / DE numbers follow the Italian scale
+
+FOOTWEAR = re.compile(
+    r"(?<![a-z])(?:sneakers?|shoes?|boots?|booties|loafers?|sandals?|slides|mules?|clogs?|derbys?|derbies|oxfords?|"
+    r"brogues?|trainers?|kicks|heels|pumps|espadrilles|slippers?|footwear|geobaskets?|ramones|dunks?|"
+    r"tabi(?! ?(?:socks?|bag|wallet|tee|shirt))|jumbo ?lace|bozo|creepers?|kiss ?boots?|high[- ]?tops?|low[- ]?tops?)(?![a-z])|"
+    r"スニーカー|シューズ|ブーツ|靴|サンダル|ローファー|パンプス|スリッポン|ハイカット|ローカット|ジオバスケット|ラモーンズ|"
+    r"운동화|스니커즈|신발|부츠|구두|샌들|로퍼|슬리퍼|슬립온|하이탑|로우탑|지오바스켓|라몬즈|타비", re.I)
+BOTTOMS = re.compile(
+    r"(?<![a-z])(?:pants|trousers|jeans|denim(?! (?:jacket|shirt|vest))|shorts|slacks|chinos|cargos?|joggers|"
+    r"sweatpants|skirts?|leggings|bottoms?)(?![a-z])|パンツ|ジーンズ|スラックス|ショーツ|スカート|바지|팬츠|청바지|슬랙스|반바지|스커트",
+    re.I)
+_JP_PLATFORMS = ("yahoo", "rakuma", "mercari", "2nd street")
+_KR_PLATFORMS = ("bunjang",)
+
+
+def _text(l):
+    return " ".join(str(l.get(k) or "") for k in ("title", "title_en", "extra", "category"))
+
+
+def is_footwear(l):
+    """Shoes, boots, sandals... from the title (any language), English title or the platform's category text."""
+    return bool(FOOTWEAR.search(_text(l)) or any(s in ("cm",) for s, _ in size_tokens(l.get("size") or "", field=True)))
+
+
+def is_bottoms(l):
+    return bool(BOTTOMS.search(_text(l)))
+
+
+def _cm(sys_, v):
+    a, b, lo, hi = SHOE_SYSTEMS[sys_]
+    return round(a * v + b, 3) if lo <= v <= hi else None
+
+
+def shoe_size(sys_, v, gender="", footwear=True):
+    """(system, foot-length cm) for one size token, or None when it is not a shoe size. Bare numbers are read by
+    range on footwear only: 34-50 EU, 3-16 US, 20-33 JP cm, 200-330 KR mm. US sizes on a women's listing (or a
+    women's filter) are read as US women's."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    s = None
+    if sys_ == "cm" or (sys_ == "jp" and v >= 20):
+        s = "cm"
+    elif sys_ in ("kr", "usw"):
+        s = sys_
+    elif footwear and sys_ in ("us", "uk"):
+        s = sys_
+    elif footwear and sys_ in ("eu", "it", "fr", "de"):
+        s = "eu"
+    elif footwear and sys_ == "":
+        s = "eu" if 34 <= v <= 50 else "us" if 3 <= v <= 16 else "cm" if 20 <= v <= 33 else "kr" if 200 <= v <= 330 else None
+    if s == "us" and gender == "womens":
+        s = "usw"
+    c = _cm(s, v) if s else None
+    return (s, c) if c is not None else None
+
+
+def _letter_for(sys_, v, gender, platform=""):
+    """Letter size for a clothing number, or None."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != int(f):
+        return None
+    n, women = int(f), gender == "womens"
+    table = WOMENS_LETTERS if women else MENS_LETTERS
+    sys_ = _SYS_ALIAS.get(sys_, sys_)
+    if sys_ == "":                                   # bare number on a clothing size field / title
+        plat = (platform or "").lower()
+        if n >= 85:
+            sys_ = "kr"
+        elif women and (n in (55, 66, 77, 88) or (n == 44 and any(p in plat for p in _KR_PLATFORMS))):
+            sys_ = "kr"
+        elif n <= 5:
+            sys_ = "us" if women and n % 2 == 0 and ("poshmark" in plat or "vsp" in plat) else "jp"
+        elif women and 6 <= n <= 16 and n % 2 == 0 and ("poshmark" in plat or "vsp" in plat):
+            sys_ = "us"
+        else:
+            sys_ = "it"
+    if sys_ == "us" and not women:
+        return None
+    return (table.get(sys_) or {}).get(n)
+
+
+def size_profile(l, gender=None):
+    """Everything the size filter needs for one listing: {'tokens', 'shoes': [(sys, cm)], 'letters', 'footwear'}.
+    Literal tokens come from the size field (or the title as a fallback); shoes are converted to cm; clothing numbers
+    (IT 48, JP 2, KR 95, KR women's 66...) get their letter size."""
+    gender = gender if gender is not None else infer_gender(l)
+    shoe = is_footwear(l)
+    toks = (size_tokens(l.get("size") or "", field=True) or size_tokens(l.get("title") or "", shoe=shoe)
+            or (size_tokens(l["title_en"], shoe=shoe) if l.get("title_en") and l["title_en"] != l.get("title") else set()))
+    shoes, letters = [], set()
+    for s, v in toks:
+        if s == "w":
+            continue
+        ss = shoe_size(s, v, gender, shoe)
+        if ss and ss not in shoes:
+            shoes.append(ss)
+    if not shoe and not is_bottoms(l):
+        for s, v in toks:
+            if s in ("w", "cm") or (s == "" and not v[:1].isdigit()):
+                continue
+            if s == "kr" and float(v) >= 200:
+                continue
+            le = _letter_for(s, v, gender, l.get("platform"))
+            if le:
+                letters.add(le)
+        letters -= {v for s, v in toks if s == ""}
+    return {"tokens": toks, "shoes": shoes, "letters": letters, "footwear": shoe}
+
+
 def listing_sizes(l):
-    """Tokens for a listing: the size field wins; the title is only a fallback."""
-    return (size_tokens(l.get("size") or "", field=True) or size_tokens(l.get("title") or "")
-            or (size_tokens(l["title_en"]) if l.get("title_en") and l["title_en"] != l.get("title") else set()))
+    """Tokens for a listing: the size field wins; the title is only a fallback. Converted letter sizes are included."""
+    p = size_profile(l)
+    return p["tokens"] | {("", x) for x in p["letters"]}
 
 
-def parse_wanted(wanted):
-    """'42, US 9, M/L, one size' -> set of tokens (comma / semicolon / slash-between-letters separated)."""
+def parse_wanted(wanted, gender=""):
+    """'42, US 9, M/L, one size' -> set of tokens (comma / semicolon separated). Clothing numbers in an explicit
+    system ('IT 48', 'JP 2', 'KR 95') also want their letter size."""
     out = set()
     for piece in re.split(r"[,;、]+", wanted or ""):
         piece = piece.strip()
         if piece:
             out |= size_tokens(piece, field=True)
+    for s, v in list(out):
+        if s in ("it", "jp", "kr", "jpw", "fr") or (s == "" and v.isdigit() and 85 <= int(v) <= 115):
+            le = _letter_for(s, v, gender)
+            if le:
+                out.add(("", le))
+    return out
+
+
+def wanted_shoes(want, gender=""):
+    """Shoe interpretations of the wanted tokens: [(sys, cm)]. The visitor's own unit is unknown, so a bare number
+    is read by range (42 -> EU, 9 -> US, 27.5 -> JP cm, 270 -> KR mm)."""
+    out = []
+    for s, v in want:
+        ss = shoe_size(s, v, gender, True)
+        if ss and ss not in out:
+            out.append(ss)
     return out
 
 
@@ -197,20 +397,86 @@ def tokens_match(have, want):
     return False
 
 
-def size_match(listing, wanted):
-    """True/False, or None when the listing shows no size at all. wanted: '42, 43, US 9, M'."""
-    want = parse_wanted(wanted)
+def shoes_match(have, want):
+    """Same system: equal size. Different systems: within SHOE_TOL cm of foot length."""
+    for ws, wc in want:
+        for hs, hc in have:
+            if (abs(wc - hc) < 1e-6) if ws == hs else (abs(wc - hc) <= SHOE_TOL + 1e-6):
+                return True
+    return False
+
+
+def size_match(listing, wanted, gender=""):
+    """True/False, or None when the listing shows no size at all. wanted: '42, 43, US 9, M, 27cm, KR 270'.
+    gender: the visitor's gender filter ('womens' reads 'US 8' as women's US 8)."""
+    want = parse_wanted(wanted, gender)
     if not want:
         return True
-    have = listing_sizes(listing)
+    p = size_profile(listing)
+    have = p["tokens"] | {("", x) for x in p["letters"]}
     if not have:
         return None
-    return tokens_match(have, want)
+    return tokens_match(have, want) or shoes_match(p["shoes"], wanted_shoes(want, gender))
+
+
+def _half(x):
+    return _num(round(x * 2) / 2)
+
+
+def shoe_equiv(sys_, cm, gender=""):
+    """{'US': '9', 'EU': '42', 'UK': '8', 'JP': '27', 'KR': '270'} for a foot length (US W for women's)."""
+    us = "usw" if gender == "womens" else "us"
+    out = {}
+    for s, label in SHOE_LABELS:
+        if s in ("us", "usw") and s != us:
+            continue
+        a, b, lo, hi = SHOE_SYSTEMS[s]
+        v = (cm - b) / a
+        if s == "kr":
+            v = round(v / 5) * 5
+            val = str(int(v))
+        else:
+            val = _half(v)
+        if lo <= float(val) <= hi:
+            out[label] = val
+    return out
+
+
+def size_equiv(l, gender=None):
+    """Short 'converted size' label for display: '≈ US 9 · EU 42 · UK 8 · JP 27 · KR 270' for shoes, '≈ M' for clothing
+    in IT / JP / KR numbers, '' when there is nothing to add. Systems the listing's size field already shows are left
+    out; when the size was only found in the title (no size field) every system is listed."""
+    gender = gender if gender is not None else infer_gender(l)
+    p = size_profile(l, gender)
+    if p["shoes"]:
+        s, cm = p["shoes"][0]
+        own = {x for x, _ in p["shoes"]} if (l.get("size") or "").strip() else set()
+        own_labels = {lab for x, lab in SHOE_LABELS if x in own}
+        eq = shoe_equiv(s, cm, gender)
+        parts = [f"{k} {v}" for k, v in eq.items() if k not in own_labels]
+        return "≈ " + " · ".join(parts) if parts else ""
+    if p["letters"]:
+        return "≈ " + "/".join(sorted(p["letters"], key=lambda x: _LETTER_ORDER.get(x, 99)))
+    return ""
+
+
+_LETTER_ORDER = {k: i for i, k in enumerate(("XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL"))}
 
 
 def size_attr(l):
-    """Canonical tokens for a data-size attribute ('m eu:42 32'), read back by the page's JS."""
-    return " ".join(sorted((f"{s}:{v}" if s else v).lower() for s, v in listing_sizes(l)))
+    """Canonical tokens for a data-size attribute ('m eu:42 32 fc:eu:27'), read back by the page's JS.
+    fc:<system>:<cm> carries a shoe size's foot length for cross-system matching."""
+    p = size_profile(l)
+    toks = {(f"{s}:{v}" if s else v).lower() for s, v in p["tokens"] | {("", x) for x in p["letters"]}}
+    toks |= {f"fc:{s}:{c:g}" for s, c in p["shoes"]}
+    return " ".join(sorted(toks))
+
+
+def js_config():
+    """Conversion tables for the in-page size filter (search page), so Python and JS share one source of truth."""
+    return {"shoe": SHOE_SYSTEMS, "tol": SHOE_TOL,
+            "mens": {k: {str(n): x for n, x in v.items()} for k, v in MENS_LETTERS.items()},
+            "womens": {k: {str(n): x for n, x in v.items()} for k, v in WOMENS_LETTERS.items()}}
 
 
 # ---------------------------------------------------------------- request params + filtering
@@ -281,17 +547,19 @@ def row_ok(l, f):
     if f.get("gender") and not gender_ok(infer_gender(l), f["gender"], f.get("strict")):
         return False
     if f.get("size"):
-        sm = size_match(l, f["size"])
+        sm = size_match(l, f["size"], f.get("gender") or "")
         if sm is False or (sm is None and not f.get("unk")):
             return False
     return True
 
 
 def annotate(rows):
-    """Add the normalised `gender`, `size_attr` and lower-cased `q_attr` to each row (display, JSON and data-* attributes)."""
+    """Add the normalised `gender`, `size_attr`, converted `size_eq` ('≈ US 9 · EU 42') and lower-cased `q_attr` to each
+    row (display, JSON and data-* attributes)."""
     for r in rows:
         r["gender"] = infer_gender(r)
         r["size_attr"] = size_attr(r)
+        r["size_eq"] = size_equiv(r, r["gender"])
         r["q_attr"] = haystack(r)
     return rows
 
@@ -328,4 +596,5 @@ def price_label(lo, hi):
 
 
 SIZE_SUGGESTIONS = ["XS", "S", "M", "L", "XL", "XXL", "One size", "28", "30", "32", "34", "36", "38", "40", "42", "43", "44",
-                    "46", "48", "50", "US 8", "US 9", "US 10", "US 11", "EU 41", "EU 42", "EU 43", "EU 44", "IT 48", "JP 2"]
+                    "46", "48", "50", "US 8", "US 9", "US 10", "US 11", "W 8", "EU 41", "EU 42", "EU 43", "EU 44", "27cm", "27.5cm",
+                    "28cm", "KR 270", "KR 280", "IT 48", "JP 2", "KR 95", "KR 100"]

@@ -154,7 +154,7 @@ def ctx():
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
-            "size_suggestions": facets.SIZE_SUGGESTIONS}
+            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config()}
 
 
 @app.template_filter("ldata")
@@ -164,6 +164,8 @@ def ldata(r):
     d = {"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
          "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
+    if r.get("size_eq"):
+        d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
     if translate.is_translated(r):
         d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
     return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
@@ -590,7 +592,7 @@ def _api_search(j, live):
         r["ship"] = shipping.summary(r["ship"])
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
-            "gender", "size", "ship")
+            "gender", "size", "size_eq", "ship")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
                     "count": len(res), "ship_country": country,
@@ -673,7 +675,7 @@ def feed():
     sort, sdir = sorting.parse(request.args)
     rows = sorting.sort_rows(rows, sort, sdir)
     rows = _json_titles(rows)
-    keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
+    keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "size_eq", "gender", "url", "image", "location",
             "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons")
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "ship_country": country,
