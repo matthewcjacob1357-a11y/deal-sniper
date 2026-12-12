@@ -1,0 +1,53 @@
+# Deal Sniper — Project Guide for Claude
+
+Deal Sniper is a Flask web app that finds underpriced authentic designer resale clothing across 7 free marketplaces, with authenticity scoring, zero-shot CLIP visual search, and automatic English translation for Japanese/Korean listings.
+
+- **Live URL:** https://deal-sniper-8yzt.onrender.com
+- **Repo:** https://github.com/matthewcjacob1357-a11y/deal-sniper (`master` branch)
+- **Hosting:** Render Free Tier (`srv-dce20qafngtc739sb4p0`, 512 MB RAM hard limit, `gunicorn app:app --workers 1 --threads 2 --timeout 120`)
+- **Database:** Free Neon Postgres in production (`DATABASE_URL` in Render env vars); local dev and tests use SQLite automatically when `DATABASE_URL` is unset.
+
+## Hard Constraints
+1. **$0 / free only:** No paid APIs, paid proxies, or paid hosting add-ons. Respect `robots.txt` and normal rate limits; no Cloudflare/captcha evasion or login-walled scraping.
+2. **512 MB RAM hard ceiling (Render free tier):**
+   - Never load heavy ML models into RAM (keep peak RSS well under 300 MB).
+   - ONNX CLIP visual search (`dealsniper/vision.py`) is lazy-loaded with weight pre-packing disabled, 1 intra-op thread, glibc `MALLOC_ARENA_MAX=2`, and `dealsniper/memory.py` helpers (`trim()`, pause background poller during live visual search + cooldown). Do not remove these guardrails.
+   - Check `/healthz` after deploying to confirm `rss_mb` and `peak_rss_mb` stay healthy.
+3. **UI & Filter Parity Rule (required):**
+   - Any UI, filtering, sorting, or display feature added to the main feed (`/`) **must** also apply consistently across every other listing surface:
+     - `/` (main feed)
+     - `/watch/<id>` (both **Leads** and **Flagged** tabs)
+     - `/search` (Image Search)
+     - `/saved` (Saved/Bookmarked listings)
+     - `/feed.json` and `/api/search`
+     - Both **Product Gallery** and **Compact Table** layouts.
+4. **Never commit secrets** (`DATABASE_URL`, admin passwords, API keys, webhooks).
+
+## Architecture Overview
+- `app.py` — Flask routes, template rendering, display cookies (`ds_layout`, `ds_img_size`, `ds_translate`), `/healthz`, `/feed.json`, `/api/search`.
+- `poller.py` — Inline background poller (`DS_INLINE_POLLER=1`) that scans watches and runs non-blocking translation backfill.
+- `dealsniper/sources.py` — 7 active free scrapers:
+  - Domestic US (used for market comps): **Grailed**, **Poshmark**, **2nd Street USA**
+  - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**
+  - eBay is wired and waiting on free API keys. See `research/MARKETPLACES.md` for audited sites.
+- `dealsniper/db.py` — Dual SQLite/Postgres data layer (`listings`, `watches`, `translations`, safe boot migrations).
+- `dealsniper/authenticity.py` & `dealsniper/scoring.py` — Authenticity checks, red-flag scoring, comp pricing.
+- `dealsniper/facets.py`, `dealsniper/filters.py`, `dealsniper/sorting.py` — Gender inference (EN/JP/KR), size matching, keyword (`q`) + price-range filters, sorting.
+- `dealsniper/vision.py`, `dealsniper/tagger.py`, `dealsniper/search.py`, `dealsniper/taxonomy.py` — CLIP visual search, zero-shot tagging, color/pHash reranking.
+- `dealsniper/translate.py` — Free keyless EN translation for JP/KR titles & conditions (multi-provider chain with per-provider cooldowns, 2,000-entry LRU + Postgres `translations` cache, built-in fashion glossary fallback).
+- `templates/` — Jinja2 templates (`_card.html`, `index.html`, `watch.html`, `search.html`, `saved.html`, `settings.html`, etc.).
+
+## Running & Testing Locally
+```bash
+# Run the full test suite (SQLite, mocked HTTP, no secrets needed)
+pytest -q
+# (or on the box: dsvenv/bin/python -m pytest -q)
+
+# Run the dev server locally
+python app.py
+```
+
+Always run `pytest -q` before pushing to `master`.
+
+## Deploying
+- Check Render dashboard (`deal-sniper` web service) for whether **Auto-Deploy** is enabled on `master`. If Auto-Deploy is disabled, click **Manual Deploy → Deploy latest commit** after pushing.
