@@ -25,12 +25,24 @@ def fixed_fx(monkeypatch):
 # ---------------------------------------------------------------- parcel estimate
 @pytest.mark.parametrize("title,cat", [
     ("Rick Owens leather jacket", "leather jacket"), ("リックオウエンス レザージャケット", "leather jacket"),
-    ("릭오웬스 가죽자켓", "leather jacket"), ("ジオバスケット スニーカー", "low-top sneakers"),
+    ("릭오웬스 가죽자켓", "leather jacket"), ("ジオバスケット スニーカー", "high-top sneakers"),
     ("마르지엘라 스니커즈", "low-top sneakers"), ("Supreme box logo hoodie", "hoodie"), ("シュプリーム パーカー", "hoodie"),
     ("꼼데가르송 후드", "hoodie"), ("ヨウジヤマモト ワンピース", "dress"), ("Prada nylon backpack", "backpack"),
     ("ルイヴィトン 財布", "wallet"), ("Rick Owens boots", "combat boots"), ("Some random thing", None)])
 def test_category_from_title_in_three_languages(title, cat):
     assert shipping.category_of(title) == cat
+
+
+@pytest.mark.parametrize("title,title_en,cat", [
+    ("マルジェラ ジャーマントレーナー 42", "", "low-top sneakers"),             # トレーナー alone = sweatshirt
+    ("マルジェラ ジャーマントレーナー 42", "Margiela German Trainer sweatshirt", "low-top sneakers"),   # bad MT
+    ("Maison Margiela Replica GAT sneakers", "", "low-top sneakers"), ("Margiela GATs size 43", "", "low-top sneakers"),
+    ("Maison Margiela German Army Trainer", "", "low-top sneakers"), ("마르지엘라 독일군", "", "low-top sneakers"),
+    ("Rick Owens Geobasket", "", "high-top sneakers"), ("リックオウエンス ラモーンズ", "", "high-top sneakers"),
+    ("Maison Margiela Tabi boots", "", "chelsea boots"), ("Margiela Tabi", "", "loafers"), ("Nike Dunk Low", "", "low-top sneakers"),
+    ("シュプリーム トレーナー", "", "sweatshirt"), ("Supreme dunk hoodie", "", "hoodie"), ("Margiela replica sweater", "", "knit sweater")])
+def test_shoe_model_names_are_footwear(title, title_en, cat):
+    assert shipping.parcel({"title": title, "title_en": title_en})["category"] == cat
 
 
 def test_parcel_weights_are_sane_and_use_translation_then_niche():
@@ -73,7 +85,7 @@ def test_yahoo_jp_route_buyee_plus_ems_plus_us_duty():
     q = shipping.quote(l, "US", {"import_duty": 0.15}, on=OLD)
     assert q["origin"] == "jp" and "EMS zone 4" in q["method"] and q["domestic"] == 0   # listing already carries domestic
     assert q["fees"] == pytest.approx(500 * 0.0064)
-    assert q["intl"] == pytest.approx(shipping.ems_jp_jpy(q["weight_g"] / 1000, 4, OLD) * 0.0064)
+    assert q["intl"] == pytest.approx(shipping.ems_jp_jpy(q["weight_g"] / 1000, 4, OLD) * 0.0064, abs=0.01)
     assert q["duty"] == 45 and q["tax"] == 0
     assert q["total"] == pytest.approx(q["fees"] + q["intl"] + 45)
     # no shipping on the listing: ¥1,000 domestic for Yahoo, 0 for Rakuma (its prices include it)

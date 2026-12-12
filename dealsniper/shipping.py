@@ -98,11 +98,34 @@ _CJK_WORDS = sorted({(w, k) for k, v in taxonomy.CATEGORIES.items() if v[2] and 
                     | {(w, k) for k, ws in _EXTRA_WORDS.items() for w in ws}, key=lambda x: -len(x[0]))
 
 
+# Shoe model names that don't contain a shoe word, checked before anything else. Margiela's German Trainer is
+# ジャーマントレーナー in Japanese, and トレーナー alone means "sweatshirt", so this must win over the garment words.
+_SHOE_MODELS = re.compile(
+    r"(?i)german[\s-]*(?:army[\s-]*)?trainers?|\bgats?\b|\breplica\b.{0,20}\b(?:sneakers?|trainers?|low|high)|\btrainers?\b"
+    r"|geobasket|\bramones\b|\bdunks?\b(?!\s*(?:hoodie|tee|shirt|jacket))|air[\s-]*force[\s-]*1|\baf1\b|\bjordan\s*\d|\byeezy\s*(?:boost|350|700|slide)"
+    r"|\bsamba\b|\bgazelle\b|\bnew balance\s*\d{3,4}\b|\bstan smith\b|\bchuck\s*70\b"
+    r"|ジャーマン\s*トレーナー|ジオバスケット|ラモーンズ|ダンク|エアフォース|エアジョーダン|ジョーダン\s*\d|サンバ|ガゼル"
+    r"|독일군|저먼\s*트레이너|지오바스켓|라몬즈|덩크|에어포스|조던\s*\d")
+_TABI = re.compile(r"(?i)\btabi\b|足袋|タビ|타비")
+_BOOT = re.compile(r"(?i)\bboots?\b|ブーツ|부츠")
+
+
+def _shoe_model(text):
+    if _TABI.search(text):
+        return "chelsea boots" if _BOOT.search(text) else "loafers"
+    if _SHOE_MODELS.search(text):
+        return "high-top sneakers" if re.search(r"(?i)high|geobasket|ramones|ハイカット|ジオバスケット|ラモーンズ|하이|지오바스켓|라몬즈", text) else "low-top sneakers"
+    return None
+
+
 @lru_cache(maxsize=4096)
 def category_of(text):
     """Garment category for a title in any of EN / JP / KR (None when nothing matches)."""
     if not text:
         return None
+    k = _shoe_model(text)
+    if k:
+        return k
     k = taxonomy.find_category(text)
     if k:
         return k
@@ -114,7 +137,9 @@ def category_of(text):
 
 def parcel(listing, niche=None):
     """{'category', 'weight_g' (packed), 'dims' (cm), 'basis'} for one listing."""
-    cat = category_of(listing.get("title_en") or "") or category_of(listing.get("title") or "")
+    en, orig = listing.get("title_en") or "", listing.get("title") or ""
+    # a shoe model name in either title wins (a machine translation can turn トレーナー into "sweatshirt")
+    cat = _shoe_model(en) or _shoe_model(orig) or category_of(en) or category_of(orig)
     basis = "title"
     if not cat and (niche or listing.get("niche")) in NICHE_DEFAULT:
         cat, basis = NICHE_DEFAULT[niche or listing.get("niche")], "category"
