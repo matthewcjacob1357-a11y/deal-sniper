@@ -32,28 +32,15 @@ PLATFORM_TRUST.update({
     "Bunjang": 0.8,           # peer-to-peer; Bunjang Global inspects some categories only
 })
 
-# Landed-cost profiles for imports (all USD). `pct` = proxy/payment fee on the item price,
-# `ship` = typical international shipping for one garment/pair, duty = watch.import_duty (US duty
-# on apparel/footwear is ~10-20% and the de-minimis exemption no longer applies).
-#   jp: Buyee/ZenMarket-style proxy (service fee + 3.5% payment) + EMS/air; watch.import_ship overrides ship
-#   kr: Bunjang Global checkout (no proxy, intl shipping ~$25-35 billed at checkout)
-#   ca: VSP Consignment ships cross-border (~$25) and US duty may apply (non-USMCA-origin goods)
-LANDED = {"jp": {"fixed": 5.0, "pct": 0.035, "ship": 35.0, "label": "JP proxy + EMS + duty"},
-          "kr": {"fixed": 0.0, "pct": 0.0, "ship": 30.0, "label": "KR intl shipping + duty"},
-          "ca": {"fixed": 0.0, "pct": 0.0, "ship": 25.0, "label": "CA->US shipping + duty"}}
-
-
-def landed_cost(listing, watch):
-    """Extra cost to get an import to a US door (0 for domestic listings)."""
-    if not listing.get("import"):
+def landed_cost(listing, watch, country="US"):
+    """Extra cost to get an import to the buyer's door (0 for domestic listings): the shipping predictor's
+    proxy/forwarder fees + international shipping (by estimated weight and size) + duty/tax for `country`.
+    watch.import_ship (if set) overrides the international shipping leg; watch.import_duty the US duty rate."""
+    from . import shipping
+    if shipping.origin_of(listing) == "us" and not listing.get("import"):
         return 0.0
-    prof = LANDED.get(listing.get("landed") or "jp", LANDED["jp"])
-    ship = prof["ship"]
-    if (listing.get("landed") or "jp") == "jp" and watch.get("import_ship"):
-        ship = float(watch["import_ship"])
-    duty = float(watch.get("import_duty") if watch.get("import_duty") is not None else 0.15)
-    p = float(listing["price"])
-    return round(prof["fixed"] + prof["pct"] * p + ship + duty * p, 2)
+    q = shipping.quote(listing, country, watch)
+    return q["total"] if q else 0.0
 
 
 def fee_for(platform, sale_price):
@@ -132,10 +119,14 @@ def score(listing, base, watch, market_override=None):
         return {"score": 0, "confidence": 0, "market": None}
     sell_on = (watch.get("resell_platform") or "ebay").lower()
     ship_in = listing.get("shipping")
+    if ship_in is None and listing.get("import"):
+        ship_in = 0.0   # the shipping predictor prices the seller's domestic leg for imports
     ship_in = float(ship_in) if ship_in is not None else float(watch.get("default_ship_in") or 15)
     ship_out = float(watch.get("ship_out") or 15) if sell_on != "local" else 0.0
     cost = listing["price"] + ship_in
-    landed = landed_cost(listing, watch)
+    from . import shipping
+    q = shipping.quote(listing, "US", watch) if (listing.get("import") or shipping.origin_of(listing) != "us") else None
+    landed = q["total"] if q else 0.0
     cost += landed
     fees = fee_for(sell_on, resale)
     net = resale - fees - ship_out - cost
@@ -144,7 +135,7 @@ def score(listing, base, watch, market_override=None):
     raw = 0.55 * min(1.0, max(0.0, discount) / 0.40) + 0.45 * min(1.0, max(0.0, net / cost if cost else 0) / 0.50)
     return {
         "market": round(resale, 2), "discount": round(discount, 3), "cost": round(cost, 2),
-        "fees": fees, "ship_out": ship_out, "import_cost": round(landed, 2), "net_profit": round(net, 2),
+        "fees": fees, "ship_out": ship_out, "import_cost": round(landed, 2), "ship": shipping.summary(q), "net_profit": round(net, 2),
         "roi": round(net / cost, 3) if cost else 0.0, "confidence": conf,
         "score": round(100 * raw * conf, 1), "sell_on": sell_on,
     }

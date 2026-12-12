@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS watches (
   ship_out REAL DEFAULT 15, default_ship_in REAL DEFAULT 15, market_override REAL,
   min_discount REAL DEFAULT 0.2, min_profit REAL DEFAULT 25, min_confidence REAL DEFAULT 0.45,
   max_price REAL, sizes TEXT, retail REAL, ask_to_sale REAL DEFAULT 0.85, product_url TEXT,
-  import_ship REAL DEFAULT 35, import_duty REAL DEFAULT 0.15,
+  import_ship REAL, import_duty REAL DEFAULT 0.15,
   interval_min INTEGER DEFAULT 30, enabled INTEGER DEFAULT 1, created_by TEXT,
   last_scan REAL, last_status TEXT);
 CREATE TABLE IF NOT EXISTS listings (
@@ -162,6 +162,11 @@ def _migrate(c):
             c.execute(f"ALTER TABLE listings ADD COLUMN IF NOT EXISTS {col} {decl}")
         elif not any(r["name"] == col for r in c.execute("PRAGMA table_info(listings)").fetchall()):
             c.execute(f"ALTER TABLE listings ADD COLUMN {col} {decl}")
+    # Shipping predictor (2026-12): import_ship used to default to a flat $35 for every watch; that default now
+    # means "auto estimate" (NULL). Once only, so a value someone types in later is kept.
+    if not c.execute("SELECT v FROM settings WHERE k='mig_import_ship_auto'").fetchone():
+        c.execute("UPDATE watches SET import_ship=NULL WHERE import_ship=35")
+        c.execute("INSERT INTO settings(k,v) VALUES('mig_import_ship_auto','1')")
 
 
 def watch_dict(row):
@@ -196,6 +201,7 @@ def save_watch(d, wid=None):
         if wid:
             c.execute(f"UPDATE watches SET {', '.join(k + '=?' for k in vals)} WHERE id=?", (*vals.values(), wid))
             return wid
+        vals.setdefault("import_ship", None)   # auto shipping estimate (old databases still carry a column default of 35)
         sql = f"INSERT INTO watches ({', '.join(vals)}) VALUES ({', '.join('?' * len(vals))})"
         if IS_PG:
             return c.execute(sql + " RETURNING id", tuple(vals.values())).fetchone()["id"]

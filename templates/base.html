@@ -30,6 +30,7 @@ th{color:var(--mut);font-weight:500;font-size:12px;text-transform:uppercase}
 .mut{color:var(--mut)}.good{color:var(--acc)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 .pill{display:inline-block;padding:1px 8px;border-radius:20px;border:1px solid var(--line);font-size:12px;color:var(--mut)}
 .pill.on{border-color:var(--acc);color:var(--acc)}
+.shipest{cursor:help;border-bottom:1px dotted var(--line)}
 .pill.src{padding:0 6px;font-size:11px}
 .btn{background:var(--acc);color:#05140d;border:0;border-radius:7px;padding:7px 12px;font-weight:600;cursor:pointer}
 .btn.sec{background:transparent;color:var(--txt);border:1px solid var(--line)}
@@ -114,7 +115,7 @@ table.v-table{display:block;overflow-x:auto}.zm-info{padding:10px 12px}}
 <nav class="nav" aria-label="Main">{% for ep, label in page_links %}<a href="{{ url_for(ep) }}"{% if endpoint == ep %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 <span class="dispbar" aria-label="Display"><span class="seg" role="group" aria-label="Layout" id="seg-view"><button type="button" data-ds="view" data-v="gallery" title="Product gallery: big photos">▦ Gallery</button><button type="button" data-ds="view" data-v="table" title="Compact table">☰ Table</button></span>
 <span class="seg" role="group" aria-label="Image size" id="seg-img"><button type="button" data-ds="img" data-v="standard" title="Standard images">Std</button><button type="button" data-ds="img" data-v="large" title="Large images">Large</button><button type="button" data-ds="img" data-v="xl" title="Extra-large images">XL</button></span></span>
-<span class="hr"><a class="savedlink{{ ' on' if endpoint == 'saved' }}" href="{{ url_for('saved') }}" title="Listings you saved on this device">♥ Saved <span class="cnt saved-count">0</span></a><a href="{{ url_for('settings') }}">Settings</a>{% if is_admin %}<a href="{{ url_for('logout') }}">Log out</a>{% else %}<a href="{{ url_for('login') }}">Admin</a>{% endif %}</span></header>
+<span class="hr"><a class="savedlink{{ ' on' if endpoint == 'saved' }}" href="{{ url_for('saved') }}" title="Listings you saved on this device">♥ Saved <span class="cnt saved-count">0</span></a><a href="{{ url_for('shipping_page') }}" title="Delivery country for shipping estimates: {{ ds_country_name }}">Ship to {{ ds_country }}</a><a href="{{ url_for('settings') }}">Settings</a>{% if is_admin %}<a href="{{ url_for('logout') }}">Log out</a>{% else %}<a href="{{ url_for('login') }}">Admin</a>{% endif %}</span></header>
 <main>{% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}
 <p class="mut" style="margin-top:30px;font-size:12px">Deal Sniper is a portfolio project. It reads only robots.txt-allowed public pages and official APIs, politely. "Verified Lead" means the Authenticity Engine found nothing suspicious, not that an item is authenticated. Always check before you buy. <a class="mut" href="{{ url_for('feed') }}">feed.json</a></p></main>
 <div id="zm" class="zm-ov" hidden role="dialog" aria-modal="true" aria-label="Photo preview"><div class="zm-box"><button type="button" class="zm-x" aria-label="Close photo">×</button><div class="zm-img"></div>

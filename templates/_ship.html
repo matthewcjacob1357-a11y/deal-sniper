@@ -1,0 +1,2 @@
+{%- set q = r.ship if r.ship is defined else none -%}
+{%- if q and q.total %} · <span class="shipest" title="{{ q|shipnote }}">+{{ q.total|money }} ship &amp; duty → {{ q.country }}</span>{% elif q is none and r.ship is defined and ds_country != 'US' %} · <span class="mut" title="US marketplace: the seller's own international shipping is not estimated">ships from US</span>{% endif -%}

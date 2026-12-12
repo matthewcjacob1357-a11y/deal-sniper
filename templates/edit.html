@@ -15,7 +15,7 @@
 <div><label>Min net profit $</label><input name="min_profit" value="{{ w.min_profit or 0 }}"></div>
 <div><label>Max buy price $</label><input name="max_price" value="{{ w.max_price or '' }}"></div>
 <div><label>Asking → sold haircut %</label><input name="ask_to_sale" value="{{ ((w.ask_to_sale or 0.85)*100)|round|int }}"></div>
-<div><label>Import shipping $ (Yahoo JP / Rakuma)</label><input name="import_ship" value="{{ w.import_ship if w.import_ship is not none else 35 }}"></div>
+<div><label>Import shipping $ override <span class="mut">(blank = auto estimate)</span></label><input name="import_ship" value="{{ w.import_ship if w.import_ship else '' }}" placeholder="auto"></div>
 <div><label>Import duty %</label><input name="import_duty" value="{{ ((w.import_duty if w.import_duty is not none else 0.15)*100)|round|int }}"></div>
 <div><label>Check every (minutes, ≥15)</label><input name="interval_min" value="{{ w.interval_min or 30 }}"></div>
 <div><label><input type="checkbox" name="enabled" style="width:auto" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
