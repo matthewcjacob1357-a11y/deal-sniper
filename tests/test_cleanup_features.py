@@ -66,7 +66,7 @@ def test_feed_json_q_and_price(client):
     assert feed(c, "q=poshmark&gender=womens") == {"Rick Owens Women's Ramones", "Rick Owens unisex hoodie"}
     assert len(feed(c, "q=")) == 7 and len(feed(c, "min_price=abc&max_price=")) == 7        # invalid -> ignored, no 500
     j = c.get("/feed.json?q=rick&min_price=10&max_price=nope").get_json()
-    assert j["filters"] == {"gender": None, "size": None, "q": "rick", "min_price": 10.0, "max_price": None}
+    assert j["filters"] == {"gender": None, "size": None, "q": "rick", "min_price": 10.0, "max_price": None, "auction": False}
 
 
 def test_index_chips_count_clear_all_and_parameter_preservation(client):
@@ -158,7 +158,7 @@ def test_api_search_q_price_and_bad_input(search_app):
     c = search_app
     post = lambda **d: c.post("/api/search", data={"image_url": "https://img/q.jpg", "hint": "Stone Island jacket", **d})
     j = post(live="1", q="jacket", min_price="200", max_price="450").get_json()
-    assert j["filters"] == {"gender": None, "size": None, "q": "jacket", "min_price": 200.0, "max_price": 450.0}
+    assert j["filters"] == {"gender": None, "size": None, "q": "jacket", "min_price": 200.0, "max_price": 450.0, "auction": False}
     assert {r["title"] for r in j["results"]} == {"Stone Island Men's jacket", "Stone Island Women's jacket", "Stone Island jacket"}
     assert all(200 <= r["price"] <= 450 for r in j["results"])
     ok = post(live="1", min_price="x", max_price="y", q="")

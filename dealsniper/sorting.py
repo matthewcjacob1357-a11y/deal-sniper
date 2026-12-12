@@ -1,6 +1,8 @@
 """Column sorting for the deal tables (feed, watch pages, feed.json)."""
 from urllib.parse import urlencode
 
+from . import auctions
+
 # key -> (header label, default direction on first click)
 COLUMNS = {
     "price": ("Price", "asc"),
@@ -9,6 +11,7 @@ COLUMNS = {
     "net": ("Net flip", "desc"),
     "authenticity": ("Authenticity", "desc"),
     "score": ("Score", "desc"),
+    "ends": ("Ending soon", "asc"),   # live auctions by time left; everything else (and ended auctions) last
 }
 
 
@@ -18,16 +21,17 @@ SEARCH_COLUMNS = {
     "price": ("Price", "asc"),
     "auth_score": ("Authenticity", "desc"),
     "platform": ("Marketplace", "asc"),
+    "ends": ("Ending soon", "asc"),
 }
 SEARCH_ALIASES = {"match": "sim", "similarity": "sim", "authenticity": "auth_score", "auth": "auth_score",
-                  "marketplace": "platform"}
+                  "marketplace": "platform", "ending": "ends", "ending_soon": "ends", "time_left": "ends"}
+ALIASES = {"ending": "ends", "ending_soon": "ends", "time_left": "ends"}
 
 
 def parse(args, columns=COLUMNS):
     """Return (key, dir) from query args; (None, None) when no/unknown sort is requested."""
     key = (args.get("sort") or "").strip().lower()
-    if columns is SEARCH_COLUMNS:
-        key = SEARCH_ALIASES.get(key, key)
+    key = (SEARCH_ALIASES if columns is SEARCH_COLUMNS else ALIASES).get(key, key)
     if key not in columns:
         return None, None
     d = (args.get("dir") or "").strip().lower()
@@ -43,6 +47,8 @@ def parse_search(args):
 
 
 def search_value(row, key):
+    if key == "ends":
+        return auctions.ends_value(row)
     if key == "platform":
         return (row.get("platform") or "").strip().lower() or None
     return _num(row.get({"sim": "sim", "price": "price", "auth_score": "auth_score"}.get(key, key)))
@@ -84,6 +90,8 @@ def value(row, key):
         return _num(row.get("auth_score"))
     if key == "score":
         return _num(row.get("score"))
+    if key == "ends":
+        return auctions.ends_value(row)
     return None
 
 

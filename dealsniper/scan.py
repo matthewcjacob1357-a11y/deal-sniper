@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, authenticity, db, facets, filters, images, memory, scoring, translate, vision
+from . import alerts, auctions, authenticity, db, facets, filters, images, memory, scoring, sources, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -113,7 +113,25 @@ def attach_features(listings, budget=MAX_NEW_IMAGES, get=images.features_for, pa
     return new
 
 
-def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=True):
+def estimate_auctions(watch, listings, status, now, closed=None):
+    """Live Yahoo JP auctions: price = estimated final (dealsniper/auctions.py). Closed-auction comps come from
+    `closed` (tests) or one cached Yahoo closed-search request for the watch's Yahoo JP query."""
+    live = [l for l in listings if auctions.info(l)]
+    if not live:
+        return
+    if closed is None:
+        q = ((watch.get("sources") or {}).get("yahoojp") or {}).get("query") or watch.get("query") or ""
+        try:
+            closed = sources.yahoojp_closed(q) if q else []
+        except Exception as e:   # Blocked / network: momentum-only estimates, the scan carries on
+            closed = []
+            status["yahoojp closed"] = f"skipped: {type(e).__name__}"
+    comps, kind = auctions.comp_prices(closed, watch, now)
+    auctions.apply(live, comps, kind, now)
+    status["auctions"] = f"{len(live)} live, {len(comps)} closed comps" + (f" ({kind})" if kind else "")
+
+
+def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=True, closed=None):
     now = now or time.time()
     if listings is None:
         _mem(watch, "start")
@@ -121,6 +139,7 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         _mem(watch, f"fetched {len(listings)}")
     else:
         listings, status = dedupe(listings), {"fixture": f"ok ({len(listings)})"}
+        closed = [] if closed is None else closed   # fixtures never touch the network
     try:
         translate_listings(listings)
     except Exception as e:   # translation is a nicety; a scan never fails because of it
@@ -132,6 +151,7 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         ok, reason = filters.classify(l, watch)
         l["text_reason"] = "" if ok else reason
         l.setdefault("feat", None)
+    estimate_auctions(watch, listings, status, now, closed)
     n_img = attach_features(listings) if analyse_images else 0
     status["photos"] = f"{sum(1 for l in listings if l.get('feat'))} analysed ({n_img} new)"
     if listings and analyse_images:
@@ -167,20 +187,22 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                           (l["feat"]["phash"], l["platform"], l.get("seller") or "", l["id"], l["image"], now))
             p = prev.get(l["id"])
             c.execute("""INSERT INTO listings(watch_id,id,platform,title,price,shipping,condition,size,comp,url,image,
-                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender,title_en)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender,title_en,auction)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(watch_id,id) DO UPDATE SET price=excluded.price, shipping=excluded.shipping,
                        title=excluded.title, condition=excluded.condition, image=excluded.image,
                        last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
                        last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
                        reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp, gender=excluded.gender, size=excluded.size,
+                       auction=excluded.auction,
                        title_en=CASE WHEN excluded.title_en<>'' THEN excluded.title_en
                        WHEN listings.title=excluded.title THEN listings.title_en ELSE '' END""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
                        l["condition"], l.get("size") or "", int(is_comp), l["url"],
                        l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
                        reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
-                       v["ref_sim"], facets.infer_gender(l), l.get("title_en") or ""))
+                       v["ref_sim"], facets.infer_gender(l), l.get("title_en") or "",
+                       json.dumps(l["auction"]) if auctions.info(l) else None))
             l["_ok"], l["_comp"] = ok, is_comp
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))
@@ -212,7 +234,8 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                       (m.get("score", 0), json.dumps(m), watch["id"], l["id"]))
             p = prev.get(l["id"])
             is_new = p is None
-            dropped = p is not None and p["price"] and l["price"] <= p["price"] * 0.95
+            # an auction's estimate drifts as time passes; that is not a seller cutting the price
+            dropped = p is not None and p["price"] and l["price"] <= p["price"] * 0.95 and not auctions.info(l)
             under_cap = not watch.get("max_price") or l["price"] <= float(watch["max_price"])
             if m.get("market") and scoring.is_alert(m, watch) and under_cap and sm is not False \
                     and (is_new or dropped) and not first_scan and not (p and p["alerted"] and not dropped):
@@ -245,7 +268,14 @@ def top_deals(wid=None, limit=50, min_score=0):
     args.append(limit)
     with db.conn() as c:
         rows = c.execute(q, args).fetchall()
+    return load_rows(rows)
+
+
+def load_rows(rows, now=None):
+    """Decode the JSON columns of listing rows (math, reasons, auction) and add auction time-left fields."""
     for r in rows:
-        r["math"] = json.loads(r["math"] or "{}")
-        r["reasons"] = json.loads(r["reasons"] or "[]")
-    return rows
+        r["math"] = json.loads(r.get("math") or "{}")
+        r["reasons"] = json.loads(r.get("reasons") or "[]")
+        a = r.get("auction")
+        r["auction"] = json.loads(a) if isinstance(a, str) and a else (a if isinstance(a, dict) else None)
+    return auctions.annotate(rows, now)

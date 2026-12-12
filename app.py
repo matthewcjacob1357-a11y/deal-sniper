@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, auctions, authenticity, db, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -57,8 +57,8 @@ VIEWS = ("gallery", "table")
 IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
-FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price")
-PAGE_LINKS = (("index", "Deal feed"), ("visual_search", "Visual search"), ("engine", "Authenticity Engine"),
+FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction")
+PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Visual search"), ("engine", "Authenticity Engine"),
               ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
@@ -145,6 +145,8 @@ def ctx():
             out.append({"label": facets.price_label(fc["min_price"], fc["max_price"]), "href": href(min_price=None, max_price=None)})
         if fc["q"]:
             out.append({"label": f"“{fc['q']}”", "href": href(q=None)})
+        if fc["auction"]:
+            out.append({"label": "Live auctions only", "href": href(auction=None)})
         return out
 
     def clear_all_href():
@@ -166,9 +168,23 @@ def ldata(r):
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
     if r.get("size_eq"):
         d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
+    a = r.get("auction")
+    if isinstance(a, dict) and a.get("ends_at"):   # Saved shows time left + the bid behind the estimated price
+        d["auc"] = {k: a.get(k) for k in ("ends_at", "bid", "bids", "low", "high", "buy_now")}
     if translate.is_translated(r):
         d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
     return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+
+
+@app.template_filter("endtime")
+def endtime(ts):
+    """Auction end time in Japan time (where Yahoo! Auctions runs): 'Sat 13 Dec, 21:53 JST'."""
+    import datetime
+    try:
+        t = datetime.datetime.fromtimestamp(float(ts), datetime.timezone(datetime.timedelta(hours=9)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return t.strftime("%a %d %b, %H:%M JST")
 
 
 @app.template_filter("num")
@@ -272,6 +288,14 @@ def index():
                            running=_running, nq=q, nf=nf)
 
 
+@app.route("/ending-soon")
+def ending_soon():
+    """'Ending soon' view: the deal feed limited to live auctions (Yahoo! Auctions Japan), soonest first.
+    Any other current filters are kept."""
+    params = [(k, v) for k, v in request.args.items(multi=True) if k not in ("sort", "dir", "auction")]
+    return redirect(url_for("index") + "?" + urlencode(params + [("auction", "1"), ("sort", "ends"), ("dir", "asc")]))
+
+
 @app.route("/watch/<int:wid>")
 def watch(wid):
     w = db.get_watch(wid) or abort(404)
@@ -281,10 +305,8 @@ def watch(wid):
                          (wid, (w.get("last_scan") or 0) - 3600)).fetchall()
         base = scoring.baseline(scoring.comp_pool(db.comp_rows(c, wid), w), w.get("ask_to_sale"))
         refs = c.execute("SELECT id, source, image_url FROM refs WHERE watch_id=? ORDER BY id", (wid,)).fetchall()
-    for r in rows:
-        r["math"] = json.loads(r["math"] or "{}")
-        r["reasons"] = json.loads(r["reasons"] or "[]")
-    rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / min_price / max_price (both tabs)
+    scan.load_rows(rows)   # math / reasons / auction JSON + auction time left
+    rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / price / auctions only (both tabs)
     shipping.localize(rows, country_pref(), {wid: w})
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
@@ -536,6 +558,7 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
     translate.annotate(out["results"], timeout=4)   # the (<= 30) ranked results shown: one batched request, cache first
+    auctions.annotate(out["results"])
     shipping.annotate(out["results"], country_pref())
     out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
     token = search.save_search_ref(qf, img_url)
@@ -586,13 +609,14 @@ def _api_search(j, live):
         res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
                                    brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
     translate.annotate(res, timeout=4)
+    auctions.annotate(res)
     country = shipping.norm_country(request.values.get("country") or j.get("country") or country_pref())
     shipping.annotate(res, country)
     for r in res:
         r["ship"] = shipping.summary(r["ship"])
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
-            "gender", "size", "size_eq", "ship")
+            "gender", "size", "size_eq", "ship", "auction")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
                     "count": len(res), "ship_country": country,
@@ -640,7 +664,7 @@ def settings():
 
 def _filters_json(f):
     return {"gender": f["gender"] or None, "size": f["size"] or None, "q": f["q"] or None,
-            "min_price": f["min_price"], "max_price": f["max_price"]}
+            "min_price": f["min_price"], "max_price": f["max_price"], "auction": bool(f.get("auction"))}
 
 
 def _json_titles(rows):
@@ -676,7 +700,7 @@ def feed():
     rows = sorting.sort_rows(rows, sort, sdir)
     rows = _json_titles(rows)
     keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "size_eq", "gender", "url", "image", "location",
-            "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons")
+            "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons", "auction")
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "ship_country": country,
                     "deals": [{k: r.get(k) for k in keep} for r in rows]})

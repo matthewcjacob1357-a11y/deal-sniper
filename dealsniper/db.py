@@ -157,7 +157,7 @@ def init():
 
 def _migrate(c):
     """Columns added after the first deploy (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
-    for col, decl in (("gender", "TEXT"), ("title_en", "TEXT DEFAULT ''")):
+    for col, decl in (("gender", "TEXT"), ("title_en", "TEXT DEFAULT ''"), ("auction", "TEXT")):
         if IS_PG:
             c.execute(f"ALTER TABLE listings ADD COLUMN IF NOT EXISTS {col} {decl}")
         elif not any(r["name"] == col for r in c.execute("PRAGMA table_info(listings)").fetchall()):

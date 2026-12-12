@@ -31,6 +31,7 @@ th{color:var(--mut);font-weight:500;font-size:12px;text-transform:uppercase}
 .pill{display:inline-block;padding:1px 8px;border-radius:20px;border:1px solid var(--line);font-size:12px;color:var(--mut)}
 .pill.on{border-color:var(--acc);color:var(--acc)}
 .shipest{cursor:help;border-bottom:1px dotted var(--line)}
+.auc{cursor:help;border-bottom:1px dotted var(--line)}.aucmeta{color:var(--mut);font-size:.8em;font-weight:400;white-space:normal}.aucleft{white-space:nowrap}.aucleft.soon{color:var(--warn,#e0a030);font-weight:600}
 .pill.src{padding:0 6px;font-size:11px}
 .btn{background:var(--acc);color:#05140d;border:0;border-radius:7px;padding:7px 12px;font-weight:600;cursor:pointer}
 .btn.sec{background:transparent;color:var(--txt);border:1px solid var(--line)}
@@ -128,7 +129,8 @@ function setPref(kind,v){var k=KEY[kind];d.setAttribute(k[1],v);document.cookie=
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-ds]');if(b){e.preventDefault();setPref(b.dataset.ds,b.dataset.v)}});
 document.addEventListener('change',function(e){var i=e.target;if(i.dataset&&i.dataset.dsr)setPref(i.dataset.dsr,i.value)});
 paint();
-/* Saved listings: localStorage 'ds_saved' = [{url,title,price,image,platform,size,gender,savedAt}], newest first. No account, no server. */
+/* Saved listings: localStorage 'ds_saved' = [{url,title,price,image,platform,size,gender,auc,savedAt}], newest first. No account, no server.
+   auc (live auctions only) = {ends_at (epoch s), bid, bids, low, high, buy_now}; price is then the estimated final price. */
 var SK='ds_saved',zm=document.getElementById('zm'),tt=document.getElementById('totop'),lastFocus=null;
 function load(){try{var a=JSON.parse(localStorage.getItem(SK)||'[]');return Array.isArray(a)?a.filter(function(x){return x&&typeof x.url==='string'&&x.url}):[]}catch(e){return []}}
 function dt(l){return(document.body.getAttribute('data-tr')!=='0'&&l.en)?l.en:(l.title||'')}
@@ -139,8 +141,13 @@ function sync(){var a=load(),have={};a.forEach(function(x){have[x.url]=1});
  [].forEach.call(document.querySelectorAll('.saved-count'),function(e){e.textContent=a.length})}
 function put(a){try{localStorage.setItem(SK,JSON.stringify(a))}catch(e){}sync();document.dispatchEvent(new CustomEvent('ds:saved'))}
 function toggle(l){var a=load(),i=a.map(function(x){return x.url}).indexOf(l.url);
- if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,en:l.en||'',price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,savedAt:Date.now()});put(a.slice(0,500))}
-window.DS={dt:dt,load:load,put:put,sync:sync,toggle:toggle,lof:lof,zoom:function(l,f){openZoom(l,f)}};
+ if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,en:l.en||'',price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,auc:l.auc||null,savedAt:Date.now()});put(a.slice(0,500))}
+/* live auctions: "ends in 2h 5m" counts down in place ([data-ends] = epoch seconds) */
+function left(s){s=Math.max(0,Math.floor(s));var dd=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return dd?dd+'d '+h+'h':h?h+'h '+m+'m':Math.max(1,m)+'m'}
+function tick(){var now=Date.now()/1000;[].forEach.call(document.querySelectorAll('[data-ends]'),function(e){var s=+e.getAttribute('data-ends')-now;
+ if(s<=0){e.textContent='ended';e.className='aucleft bad';e.removeAttribute('data-ends')}else{e.textContent='ends in '+left(s);e.classList.toggle('soon',s<3*3600)}})}
+setInterval(tick,30000);
+window.DS={dt:dt,load:load,put:put,sync:sync,toggle:toggle,lof:lof,left:left,tick:tick,zoom:function(l,f){openZoom(l,f)}};
 window.addEventListener('storage',function(e){if(e.key===SK){sync();document.dispatchEvent(new CustomEvent('ds:saved'))}});
 /* quick-zoom photo modal */
 function web(u){return /^https?:\/\//i.test(u||'')}

@@ -28,7 +28,7 @@ FIELD = {"price": lambda r: r["price"], "resale": lambda r: r["math"]["market"],
 
 
 def test_all_six_keys_exist():
-    assert list(COLUMNS) == KEYS
+    assert list(COLUMNS) == KEYS + ["ends"]   # + Ending soon (live auctions; tested in test_auctions.py)
 
 
 @pytest.mark.parametrize("key", KEYS)
@@ -116,7 +116,7 @@ def _parse_cell(s):
     return float(m.group(1).replace(",", "")) if m else None
 
 
-@pytest.mark.parametrize("key,col", [("price", 2), ("resale", 3), ("under", 4), ("net", 5), ("authenticity", 6), ("score", 7)])
+@pytest.mark.parametrize("key,col", [("price", 2), ("resale", 4), ("under", 5), ("net", 6), ("authenticity", 7), ("score", 8)])
 @pytest.mark.parametrize("d", ["asc", "desc"])
 @pytest.mark.parametrize("path", ["/?niche=footwear&", "/watch/1?tab=deals&", "/watch/1?tab=flagged&"])
 def test_pages_sort(client, key, col, d, path):
@@ -124,7 +124,7 @@ def test_pages_sort(client, key, col, d, path):
     r = c.get(f"{path}sort={key}&dir={d}")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    rows = _rows_from_html(html, 8)
+    rows = _rows_from_html(html, 9)   # + the Ends column (live auctions)
     assert rows, "no rows rendered"
     vals = [_parse_cell(tds[col]) for tds in rows]
     present = [v for v in vals if v is not None]

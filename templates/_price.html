@@ -1,0 +1,5 @@
+{#- Item price. A live auction shows its estimated final price (what the flip math, landed cost and price filters use), with the current bid and bid count (and time left on gallery cards; the tables have an Ends column). -#}
+{%- set a = r.auction if r.auction is defined else none -%}
+{%- if a and a.ends_at -%}
+<span class="auc" title="Estimated final price, range {{ a.low|money }}–{{ a.high|money }}. {{ a.basis or '' }}">~{{ r.price|money }}</span> <small class="aucmeta">est. final · bid {{ a.bid|money }} · {{ a.bids }} bid{{ '' if a.bids == 1 else 's' }}{% if kind is defined %} · {% include "_ends.html" %}{% endif %}</small>
+{%- else -%}{{ r.price|money }}{%- endif -%}
