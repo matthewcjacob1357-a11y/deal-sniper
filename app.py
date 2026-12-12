@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 app = Flask(__name__)
@@ -73,6 +73,16 @@ def translate_pref():
     """Auto-translate JP/KR titles to English: ?tr=0|1 override > ds_translate cookie > ON by default. Public, no login."""
     v = str(request.args.get("tr") or request.cookies.get("ds_translate") or "1").strip().lower()
     return v not in ("0", "off", "false", "no")
+
+
+def country_pref():
+    """Delivery country for shipping estimates and the flip math: ?country= override > ds_country cookie > US."""
+    return shipping.norm_country(request.args.get("country") or request.cookies.get("ds_country"))
+
+
+@app.template_filter("shipnote")
+def shipnote(q):
+    return shipping.breakdown(q)
 
 
 @app.template_filter("dtitle")
@@ -140,7 +150,8 @@ def ctx():
     def clear_all_href():
         return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
     ds_view, ds_img = display_prefs()
-    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
+            "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
             "size_suggestions": facets.SIZE_SUGGESTIONS}
@@ -246,6 +257,7 @@ def index():
     if platform:
         deals = [d for d in deals if d["platform"] == platform]
     deals = facets.apply(deals, fc)[:150]
+    shipping.localize(deals, country_pref(), watches)   # landed cost + flip math for the visitor's country
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
@@ -271,6 +283,7 @@ def watch(wid):
         r["math"] = json.loads(r["math"] or "{}")
         r["reasons"] = json.loads(r["reasons"] or "[]")
     rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / min_price / max_price (both tabs)
+    shipping.localize(rows, country_pref(), {wid: w})
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
@@ -304,7 +317,7 @@ def _form_to_watch(f):
             "min_confidence": (num("min_confidence") or 45) / 100, "max_price": num("max_price"),
             "retail": num("retail"), "ask_to_sale": (num("ask_to_sale") or 85) / 100,
             "sizes": f.get("sizes", "").strip()[:80], "product_url": f.get("product_url", "").strip()[:500],
-            "import_ship": num("import_ship") if num("import_ship") is not None else 35,
+            "import_ship": num("import_ship") or None,   # blank / 0 = auto (shipping predictor)
             "import_duty": (num("import_duty") if num("import_duty") is not None else 15) / 100,
             "interval_min": max(15, int(num("interval_min") or 30)), "enabled": 1 if f.get("enabled") else 0}
 
@@ -347,7 +360,7 @@ def _sources_from_simple(f):
 
 @app.route("/watches/new", methods=["GET", "POST"])
 def new_watch():
-    blank = {"sources": {}, "resell_platform": "grailed", "niche": "footwear", "import_ship": 35, "import_duty": 0.15,
+    blank = {"sources": {}, "resell_platform": "grailed", "niche": "footwear", "import_ship": None, "import_duty": 0.15,
              "min_discount": 0.25, "min_profit": 50, "min_confidence": 0.45, "interval_min": 30, "enabled": 1,
              "ship_out": 15, "default_ship_in": 0}
     if request.method == "POST":
@@ -521,6 +534,7 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
     translate.annotate(out["results"], timeout=4)   # the (<= 30) ranked results shown: one batched request, cache first
+    shipping.annotate(out["results"], country_pref())
     out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
     token = search.save_search_ref(qf, img_url)
     out["prefill"] = search.watch_prefill(plan, product, token)
@@ -570,12 +584,16 @@ def _api_search(j, live):
         res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
                                    brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
     translate.annotate(res, timeout=4)
+    country = shipping.norm_country(request.values.get("country") or j.get("country") or country_pref())
+    shipping.annotate(res, country)
+    for r in res:
+        r["ship"] = shipping.summary(r["ship"])
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
-            "gender", "size")
+            "gender", "size", "ship")
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
-                    "count": len(res),
+                    "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
 
@@ -648,14 +666,64 @@ def feed():
     if platform:
         rows = [r for r in rows if (r.get("platform") or "").lower() == platform.lower().replace("+", " ")]
     rows = facets.apply(rows, f)[:limit]
+    country = country_pref()
+    shipping.localize(rows, country, {w["id"]: w for w in db.get_watches()})
+    for r in rows:
+        r["ship"] = shipping.summary(r["ship"])
     sort, sdir = sorting.parse(request.args)
     rows = sorting.sort_rows(rows, sort, sdir)
     rows = _json_titles(rows)
     keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
-            "first_seen", "score", "math", "verdict", "auth_score", "reasons")
+            "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons")
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
-                    "filters": _filters_json(f),
+                    "filters": _filters_json(f), "ship_country": country,
                     "deals": [{k: r.get(k) for k in keep} for r in rows]})
+
+
+@app.route("/shipping", methods=["GET", "POST"])
+def shipping_page():
+    """Delivery-country picker (cookie, public, no login) + how the shipping predictor works."""
+    if request.method == "POST":
+        c = shipping.norm_country(request.form.get("country"))
+        flash(f"Delivery country set to {shipping.COUNTRIES[c][0]}. Shipping estimates and net flip profit now use it.")
+        resp = redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/") and not
+                        (request.form.get("next") or "").startswith("//") else url_for("shipping_page"))
+        resp.set_cookie("ds_country", c, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+        return resp
+    c = country_pref()
+    samples = []
+    for cat in ("t-shirt", "hoodie", "jeans", "jacket", "leather jacket", "low-top sneakers", "combat boots", "tote bag"):
+        row = {"category": cat}
+        for plat, origin in (("Yahoo JP", "jp"), ("Bunjang", "kr")):
+            row[origin] = shipping.quote({"platform": plat, "title": cat, "price": 300, "shipping": None}, c)
+        samples.append(row)
+    return render_template("shipping.html", options=shipping.country_options(), country=c, info=shipping.COUNTRIES[c],
+                           samples=samples)
+
+
+@app.post("/api/ship_quote")
+def api_ship_quote():
+    """Shipping + import estimates for up to 100 listings ({platform, title, en, price}) to ?country= / the cookie
+    country. The Saved page uses it (saved listings live in the browser)."""
+    j = request.get_json(silent=True)
+    j = j if isinstance(j, dict) else {}
+    country = shipping.norm_country(j.get("country") or country_pref())
+    out = []
+    for it in (j.get("items") or [])[:100]:
+        if not isinstance(it, dict):
+            out.append(None)
+            continue
+        try:
+            price = float(it.get("price")) if it.get("price") is not None else 0.0
+        except (TypeError, ValueError):
+            price = 0.0
+        q = shipping.quote({"platform": str(it.get("platform") or "")[:40], "title": str(it.get("title") or "")[:300],
+                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": None}, country)
+        s = shipping.summary(q)
+        if s:
+            s["note"] = shipping.breakdown(q)
+        out.append(s)
+    return jsonify({"country": country, "country_name": shipping.COUNTRIES[country][0], "quotes": out})
 
 
 @app.route("/saved")

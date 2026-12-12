@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block title %}Shipping · Deal Sniper{% endblock %}{% block body %}
+<form method="post" class="card"><b style="font-size:18px">Delivery country</b>
+<p class="mut">Where you'd have items shipped. Every listing (deal feed, watches, image search, saved, /feed.json, /api/search) then shows an estimate of shipping, proxy fees, duty and VAT to your door, and the net flip profit and score use it. Remembered on this device, no login needed.</p>
+<label for="ship-country">Ship to</label>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="ship-country" name="country">{% for code, name in options %}<option value="{{ code }}"{{ ' selected' if code == country }}>{{ name }}</option>{% endfor %}</select>
+<button class="btn">Save</button></div>
+<p class="mut" style="margin-bottom:0">{{ info[0] }}: {{ info[6] }}.</p></form>
+
+<div class="card"><b style="font-size:18px">Estimates for a $300 item to {{ info[0] }}</b>
+<p class="mut">Weight and box size come from the garment type in the title (English, Japanese or Korean); the price is the route each marketplace actually uses.</p>
+<table><tr><th>Item</th><th>Est. packed weight</th><th>From Japan (Yahoo! Auctions)</th><th>From Korea (Bunjang)</th></tr>
+{% for s in samples %}<tr><td>{{ s.category }}</td><td>{{ '%.1f'|format(s.jp.weight_g/1000) }} kg <span class="mut">({{ s.jp.dims|join('×') }} cm)</span></td>
+<td title="{{ s.jp|shipnote }}">{{ s.jp.total|money }}<br><span class="mut">{{ s.jp.method }}</span></td>
+<td title="{{ s.kr|shipnote }}">{{ s.kr.total|money }}<br><span class="mut">{{ s.kr.method }}</span></td></tr>{% endfor %}</table></div>
+
+<div class="card"><b style="font-size:18px">How the estimate works</b>
+<ul class="mut" style="line-height:1.6">
+<li><b>Weight &amp; size:</b> the title's garment type (hoodie, leather jacket, sneakers, bag…) maps to a typical packed weight and box size. With no garment word, the watch's category is used, then 0.8 kg.</li>
+<li><b>Yahoo! Auctions JP &amp; Rakuma:</b> bought through Buyee (Yahoo's official proxy): ¥500 service fee per order, Lite plan, free consolidation, then Japan Post EMS by zone on actual weight. Rakuma prices include domestic shipping; Yahoo uses the listing's domestic shipping (or ¥1,000). Japan Post's new EMS table applies automatically from 1 Feb 2027.</li>
+<li><b>Bunjang Global:</b> checkout covers the item and Korean domestic delivery; a warehouse partner (Delivered Korea, Paysable or Kfriday) then ships it by Korea Post K-Packet up to 2 kg or EMS above, charged on the greater of actual and volumetric weight (L×W×H / 6000), plus about ₩5,000 forwarding.</li>
+<li><b>VSP Consignment (Canada):</b> its flat cross-border rate.</li>
+<li><b>US marketplaces:</b> their own domestic shipping; when you ship abroad, the seller's international shipping isn't estimated.</li>
+<li><b>Import charges:</b> duty and VAT/GST/sales tax for your country with its thresholds and a typical carrier customs fee. US: no de minimis, a watch's "Import duty %" sets the rate for its flips.</li>
+</ul><p class="mut" style="margin-bottom:0">These are estimates from published rate tables, not quotes; proxies' optional extras (insurance, inspection, protective packing) are not included.</p></div>{% endblock %}

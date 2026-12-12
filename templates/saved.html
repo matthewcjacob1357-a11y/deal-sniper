@@ -33,8 +33,16 @@ function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('
 function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),list=all.filter(function(l){var tx=((l.title||'')+' '+(l.en||'')+' '+(l.platform||'')).toLowerCase();return terms.every(function(t){return tx.indexOf(t)>-1})});
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s');
+ ship(list);
  $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
  gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}
+/* shipping + import estimate to this device's delivery country (same predictor as the feed) */
+var shipSeq=0;
+function ship(list){if(!list.length)return;var seq=++shipSeq;
+ fetch('{{ url_for("api_ship_quote") }}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:list.map(function(l){return {platform:l.platform,title:l.title,en:l.en,price:l.price}})})})
+ .then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||seq!==shipSeq)return;
+  j.quotes.forEach(function(q,i){var txt,tip;if(q&&q.total){txt='+'+money(q.total)+' ship & duty → '+j.country;tip=q.note}else if(!q&&j.country!=='US'){txt='ships from US';tip="US marketplace: the seller's own international shipping is not estimated"}else return;
+   [gal.children[i]&&gal.children[i].querySelector('.mt'),rows.children[i]&&rows.children[i].querySelector('td:nth-child(2) .mut')].forEach(function(t){if(!t)return;var s=el('span',q&&q.total?'shipest':'mut',txt);s.title=tip;t.appendChild(document.createTextNode(' · '));t.appendChild(s)})})}).catch(function(){})}
 $('sv-q').addEventListener('input',render);
 $('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});

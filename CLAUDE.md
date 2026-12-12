@@ -34,6 +34,7 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 - `dealsniper/authenticity.py` & `dealsniper/scoring.py` — Authenticity checks, red-flag scoring, comp pricing.
 - `dealsniper/facets.py`, `dealsniper/filters.py`, `dealsniper/sorting.py` — Gender inference (EN/JP/KR), size matching, keyword (`q`) + price-range filters, sorting.
 - `dealsniper/vision.py`, `dealsniper/tagger.py`, `dealsniper/search.py`, `dealsniper/taxonomy.py` — CLIP visual search, zero-shot tagging, color/pHash reranking.
+- `dealsniper/shipping.py` — Shipping-cost predictor: garment weight/box from the title (EN/JP/KR), Buyee + Japan Post EMS (JP), Bunjang partners + Korea Post K-Packet/EMS (KR), destination duty/VAT. Feeds `scoring.landed_cost` and re-prices flip math per visitor (`ds_country` cookie, `/shipping` page). Sources in `research/SHIPPING.md`.
 - `dealsniper/translate.py` — Free keyless EN translation for JP/KR titles & conditions (multi-provider chain with per-provider cooldowns, 2,000-entry LRU + Postgres `translations` cache, built-in fashion glossary fallback).
 - `templates/` — Jinja2 templates (`_card.html`, `index.html`, `watch.html`, `search.html`, `saved.html`, `settings.html`, etc.).
 
