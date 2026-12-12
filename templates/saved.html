@@ -2,6 +2,8 @@
 <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><b style="font-size:18px">♥ Saved listings</b><br>
 <span class="mut">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</span></div>
 <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="f-q"><label for="sv-q">Filter saved <span class="mut">(press /)</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:150px"><option value="">Newest saved</option><option value="ends">Ending soon</option></select></div>
+<label style="margin:0 0 8px" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc" style="width:auto"> live auctions only</label>
 <button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
 <div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
 <div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
@@ -13,6 +15,14 @@ var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-
 function web(u){return /^https?:\/\//i.test(u||'')}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function money(p){return p==null?'—':'$'+Math.round(p).toLocaleString('en-US')}
+/* live auction: price is the estimated final price; show the bid behind it and time left (ticks down via DS.tick) */
+function secsLeft(l){return l.auc&&l.auc.ends_at?l.auc.ends_at-Date.now()/1000:null}
+function live(l){var s=secsLeft(l);return s!==null&&s>0}
+function price(c,l){var e=el(c||'span',c==='div'?'pr':null);if(!l.auc||!l.auc.ends_at){e.textContent=money(l.price);return e}
+ var a=el('span','auc','~'+money(l.price));a.title='Estimated final price'+(l.auc.low!=null?', range '+money(l.auc.low)+'–'+money(l.auc.high):'');e.appendChild(a);
+ var m=el('small','aucmeta',' est. final · bid '+money(l.auc.bid)+' · '+(l.auc.bids||0)+' bid'+(l.auc.bids===1?'':'s')+' · ');
+ var s=secsLeft(l),t=el('span',s>0?'aucleft'+(s<3*3600?' soon':''):'aucleft bad',s>0?'ends in '+window.DS.left(s):'ended');if(s>0)t.setAttribute('data-ends',Math.floor(l.auc.ends_at));
+ m.appendChild(t);e.appendChild(document.createTextNode(' '));e.appendChild(m);return e}
 function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size+(l.size_eq?' ('+l.size_eq+')':''):l.size_eq?'size '+l.size_eq:''].filter(Boolean).join(' · ')}
 function ago(t){var s=Math.max(0,(Date.now()-(t||0))/1000);return s<90?'just now':s<5400?Math.round(s/60)+'m ago':s<172800?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
 function tp(l){if(window.DS.dt(l)===(l.title||''))return null;var p=el('span','pill tr','EN');p.title='Original: '+l.title;return p}
@@ -22,15 +32,17 @@ function acts(l){var w=el('span','acts');w.setAttribute('data-l',JSON.stringify(
 function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',window.DS.dt(l));
  if(web(l.image)){var im=new Image();im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';ph.appendChild(im)}else ph.appendChild(el('span','noimg','No photo'));
  ph.appendChild(el('span','tl',l.platform||''));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
- var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);bd.appendChild(el('div','pr',money(l.price)));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
+ var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);bd.appendChild(price('div',l));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
  var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';vb.appendChild(rm);bd.appendChild(vb);a.appendChild(bd);return a}
 function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('data-l',JSON.stringify(l));
  if(web(l.image)){var b=el('button','zm thb');b.type='button';b.title='Zoom photo';b.setAttribute('aria-label','Zoom photo');var im=new Image();im.className='th';im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';b.appendChild(im);lw.appendChild(b)}
  t0.appendChild(lw);tr.appendChild(t0);
  var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
- tr.appendChild(el('td',null,money(l.price)));tr.appendChild(el('td','mut',ago(l.savedAt)));
+ var tp_=el('td');tp_.appendChild(price(null,l));tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
  var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';t4.appendChild(rm);tr.appendChild(t4);return tr}
-function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),list=all.filter(function(l){var tx=((l.title||'')+' '+(l.en||'')+' '+(l.platform||'')).toLowerCase();return terms.every(function(t){return tx.indexOf(t)>-1})});
+function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),auc=$('sv-auc').checked,list=all.filter(function(l){var tx=((l.title||'')+' '+(l.en||'')+' '+(l.platform||'')).toLowerCase();return (!auc||live(l))&&terms.every(function(t){return tx.indexOf(t)>-1})});
+ if($('sv-sort').value==='ends')list=list.map(function(l,i){return[l,i]}).sort(function(a,b){var x=live(a[0])?secsLeft(a[0]):null,y=live(b[0])?secsLeft(b[0]):null;
+  if(x===null&&y===null)return a[1]-b[1];if(x===null)return 1;if(y===null)return -1;return x-y||a[1]-b[1]}).map(function(p){return p[0]});
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s');
  ship(list);
@@ -44,7 +56,7 @@ function ship(list){if(!list.length)return;var seq=++shipSeq;
   j.quotes.forEach(function(q,i){var s;if(q&&q.total){s=el('span','landed shipest',' + '+money(q.total)+' ');s.appendChild(el('small',null,'landed → '+j.country));s.title=q.note}
    else if(!q&&j.country!=='US'){s=el('span','landed mut',' ');s.appendChild(el('small',null,'+ intl shipping (ships from US)'));s.title="US marketplace: the seller's own international shipping is not estimated"}else return;
    [gal.children[i]&&gal.children[i].querySelector('.pr'),rows.children[i]&&rows.children[i].querySelector('td:nth-child(3)')].forEach(function(t){if(t)t.appendChild(s.cloneNode(true))})})}).catch(function(){})}
-$('sv-q').addEventListener('input',render);
+$('sv-q').addEventListener('input',render);$('sv-sort').addEventListener('change',render);$('sv-auc').addEventListener('change',render);
 $('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});
 document.addEventListener('ds:saved',render);document.addEventListener('DOMContentLoaded',render);   /* window.DS comes from the script at the end of <body> */

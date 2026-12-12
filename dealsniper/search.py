@@ -13,9 +13,9 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, translate, vision
+from . import auctions, db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, translate, vision
 from .fetch import Blocked
-from .sources import SOURCES
+from .sources import SOURCES, ebay_enabled
 
 LIVE_MAX = 24            # thumbnails embedded per live search
 LIVE_PER_SOURCE = 14
@@ -105,7 +105,7 @@ def resolve_query(upload=None, url=None):
 def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
-         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, i.emb, i.phash, i.dhash, i.color "
+         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, l.auction, i.emb, i.phash, i.dhash, i.color "
          "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ?")
     with db.conn() as c:
         rows = c.execute(q, (since,)).fetchall()
@@ -120,8 +120,9 @@ def indexed_candidates(days=30, include_quarantined=False):
         r["emb"] = vision.from_bytes(r["emb"])
         r["color"] = json.loads(r["color"] or "null")
         r["reasons"] = json.loads(r["reasons"] or "[]")
+        r["auction"] = json.loads(r["auction"]) if r.get("auction") else None
         out.append(r)
-    return out
+    return auctions.annotate(out)
 
 
 # ------------------------------------------------------------------ live marketplace search
@@ -193,6 +194,8 @@ def plan_live(tags=None, hint="", product=None):
         queries["rakuma"] = {"query": q_jp, **({"brand": brx} if brx else {})}
     if info and info.get("known"):
         queries["vsp"] = {"query": q_en, "brand": brx}
+    if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
+        queries["ebay"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
     suspect = None
     if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
@@ -206,12 +209,13 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp"}
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay"}
 
 
 def _run_source(name, params):
     fn = SOURCES[_SRC_FN[name]]
-    return fn(params, params.get("query") or "", timeout=SOURCE_BUDGET - 1)
+    # live auctions get a momentum-only final-price estimate (no extra closed-search request inside a live search)
+    return auctions.apply(fn(params, params.get("query") or "", timeout=SOURCE_BUDGET - 1))
 
 
 def live_noise(l):

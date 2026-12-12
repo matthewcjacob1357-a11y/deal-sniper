@@ -147,7 +147,7 @@ def test_watch_sizes_use_same_matcher():
 
 def test_parse_args_and_row_ok():
     f = facets.parse_args({"gender": "Women", "size": " M ,  L", "strict": "1", "unk": "on"})
-    assert f == {"gender": "womens", "size": "M , L", "strict": True, "unk": True, "q": "", "min_price": None, "max_price": None}
+    assert f == {"gender": "womens", "size": "M , L", "strict": True, "unk": True, "q": "", "min_price": None, "max_price": None, "auction": False}
     assert facets.parse_args({"gender": "bogus"})["gender"] == "" and not facets.active(facets.parse_args({}))
     row = {"title": "Rick Owens Men's tee", "platform": "Poshmark", "size": "M"}
     assert facets.row_ok(row, facets.parse_args({"gender": "mens", "size": "M"}))
@@ -260,7 +260,7 @@ def test_feed_json_gender(client):
     strict = feed_titles(c, "gender=mens&strict=1")
     assert "Rick Owens cardigan" not in strict and "Rick Owens unisex hoodie" in strict
     j = c.get("/feed.json?gender=mens&size=L").get_json()
-    assert j["filters"] == {"gender": "mens", "size": "L", "q": None, "min_price": None, "max_price": None} and {d["title"] for d in j["deals"]} == {"Rick Owens unisex hoodie"}
+    assert j["filters"] == {"gender": "mens", "size": "L", "q": None, "min_price": None, "max_price": None, "auction": False} and {d["title"] for d in j["deals"]} == {"Rick Owens unisex hoodie"}
     assert all(d["gender"] in ("mens", "unisex", "unknown") for d in c.get("/feed.json?gender=mens").get_json()["deals"])
 
 
@@ -370,7 +370,7 @@ def search_app(client, monkeypatch):
 
 def result_rows(html):
     return re.findall(r'<tr class="res" data-sim="([\d.]+)" data-price="([\d.]*)" data-auth="([\d.]*)" data-platform="([^"]*)" '
-                      r'data-gender="([^"]*)" data-size="([^"]*)" data-i="(\d+)">', html)
+                      r'data-endsat="\d*" data-auc="[01]" data-gender="([^"]*)" data-size="([^"]*)" data-i="(\d+)">', html)
 
 
 def test_search_page_has_controls_and_data_attributes(search_app):
@@ -468,7 +468,7 @@ def test_api_search_sort_filters_indexed(search_app):
             cx.execute("UPDATE listings SET image=? WHERE id=?", (f"https://e.com/img{i}", f"fx{i}"))
     post = lambda **d: c.post("/api/search", data={"image_url": "https://img/q.jpg", **d})
     j = post().get_json()
-    assert j["sort"] == "sim" and j["dir"] == "desc" and j["count"] == 4 and set(j["filters"]) == {"gender", "size", "q", "min_price", "max_price"}
+    assert j["sort"] == "sim" and j["dir"] == "desc" and j["count"] == 4 and set(j["filters"]) == {"gender", "size", "q", "min_price", "max_price", "auction"}
     j = post(sort="price", dir="asc", gender="mens").get_json()
     prices = [r["price"] for r in j["results"]]
     assert prices == sorted(prices) and j["sort"] == "price" and j["dir"] == "asc" and j["filters"]["gender"] == "mens"

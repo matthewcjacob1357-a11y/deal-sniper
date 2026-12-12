@@ -19,11 +19,20 @@ def mask(url):
     return (url[:28] + "…" + url[-4:]) if url and len(url) > 40 else ("set" if url else "")
 
 
+def _price_line(l):
+    a = l.get("auction") if isinstance(l.get("auction"), dict) else None
+    if a and a.get("ends_at"):
+        left = max(0, int(a["ends_at"] - time.time()))
+        return (f"**~${l['price']:,.0f}** est. final (bid ${a.get('bid') or 0:,.0f}, {a.get('bids') or 0} bids, "
+                f"ends in {left // 3600}h {left % 3600 // 60}m)")
+    return f"**${l['price']:,.0f}**"
+
+
 def discord_payload(watch, l, m, v=None):
     return {"username": "Deal Sniper", "embeds": [{
         "title": f"{l['title'][:200]}",
         "url": l["url"],
-        "description": (f"**${l['price']:,.0f}** on {l['platform']} vs market **${m['market']:,.0f}** "
+        "description": (_price_line(l) + f" on {l['platform']} vs market **${m['market']:,.0f}** "
                         f"({m['discount']*100:.0f}% under)\n"
                         f"Net flip on {m['sell_on']}: **${m['net_profit']:,.0f}** ({m['roi']*100:.0f}% ROI) · "
                         f"confidence {m['confidence']*100:.0f}% · score {m['score']}"),

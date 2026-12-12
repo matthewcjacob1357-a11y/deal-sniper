@@ -106,6 +106,9 @@ def confidence(base, listing, override=False):
         c *= 1.0 if sp <= 0.3 else max(0.4, 1.0 - (sp - 0.3))
     c *= PLATFORM_TRUST.get(listing.get("platform"), 0.85)
     c *= COND_FACTOR.get(listing.get("condition") or "Not specified", 0.9)
+    a = listing.get("auction")
+    if isinstance(a, dict) and a.get("ends_at"):   # the price is an estimate of where a live auction will end
+        c *= 0.85 if a.get("n_comps") else 0.7
     med = base.get("median") or 0
     if med and listing["price"] < 0.30 * med:
         c *= 0.35
