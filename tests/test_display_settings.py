@@ -59,7 +59,7 @@ def test_feed_gallery_cards_sortbar_and_filters(client):
     # sort bar keeps every filter + toggles direction like the table headers
     bar = h.split('class="sortbar"')[1].split("</div>")[0]
     links = re.findall(r'<a class="sort[^"]*" href="([^"]+)"', bar)
-    assert len(links) == 6
+    assert len(links) == 7   # six columns + Ending soon
     assert any("sort=price" in l and "dir=desc" in l and "gender=mens" in l for l in links)
     # same rows in gallery and table
     cards = re.findall(r'<a class="tt" href="[^"]*" target="_blank" rel="noopener">([^<]+)</a>', h)
@@ -84,7 +84,7 @@ def test_search_gallery_cards_share_data_attributes_and_js(search_app):
     c = search_app
     h = c.post_search().get_data(as_text=True)
     cards = re.findall(r'<article class="gc" data-sim="[\d.]+" data-price="[\d.]*" data-auth="[\d.]*" data-platform="[^"]*" '
-                       r'data-gender="[^"]*" data-size="[^"]*" data-i="(\d+)">', h)
+                       r'data-endsat="\d*" data-auc="[01]" data-gender="[^"]*" data-size="[^"]*" data-i="(\d+)">', h)
     assert cards == [str(i) for i in range(6)]
     assert 'id="gal"' in h and 'id="gnone"' in h and 'id="rtable" class="v-table"' in h
     assert "cards[+r.dataset.i]" in h and "gal.appendChild(c)" in h and "gnone.style.display" in h

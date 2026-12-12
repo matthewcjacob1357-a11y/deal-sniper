@@ -5,9 +5,9 @@
   shoe + clothing sizes, waist sizes) that never reads a price or a year as a size.
 * Shoe sizes convert across US men's / US women's / EU / UK / JP cm / KR mm (via foot length), and clothing numbers
   (IT 48, JP 2, KR 95, KR women's 66, 9号) convert to letter sizes, so 'US 9' finds 'EU 42', '27cm' and '270'.
-* parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1`, `q=`, `min_price=`, `max_price=` query parameters used by
+* parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1`, `q=`, `min_price=`, `max_price=`, `auction=1` query parameters used by
   `/`, `/feed.json`, `/watch/<id>`, `/search` and `/api/search`."""
-import re
+import re, time
 from urllib.parse import urlparse
 
 GENDERS = ("mens", "womens", "unisex")
@@ -511,12 +511,12 @@ def parse_args(args):
     return {"gender": g if g in GENDERS else "", "size": re.sub(r"\s+", " ", str(args.get("size") or "").strip())[:80],
             "strict": flag("strict"), "unk": flag("unk"),
             "q": re.sub(r"\s+", " ", str(args.get("q") or "").strip())[:MAX_Q],
-            "min_price": lo, "max_price": hi}
+            "min_price": lo, "max_price": hi, "auction": flag("auction")}
 
 
 def active(f):
     return bool(f.get("gender") or f.get("size") or f.get("q") or f.get("min_price") is not None
-                or f.get("max_price") is not None)
+                or f.get("max_price") is not None or f.get("auction"))
 
 
 def haystack(l):
@@ -539,7 +539,17 @@ def price_ok(price, lo, hi):
     return p == p and (lo is None or p >= lo) and (hi is None or p <= hi)
 
 
+def is_live_auction(l):
+    """A live (not yet ended) auction: the 'Auctions only' filter keeps these."""
+    a = l.get("auction")
+    if not (isinstance(a, dict) and a.get("ends_at")):
+        return False
+    return float(a["ends_at"]) > time.time()
+
+
 def row_ok(l, f):
+    if f.get("auction") and not is_live_auction(l):
+        return False
     if f.get("q") and not q_ok(haystack(l), f["q"]):
         return False
     if not price_ok(l.get("price"), f.get("min_price"), f.get("max_price")):
@@ -586,6 +596,8 @@ def carry(f):
         p.append(("min_price", num(f["min_price"])))
     if f.get("max_price") is not None:
         p.append(("max_price", num(f["max_price"])))
+    if f.get("auction"):
+        p.append(("auction", "1"))
     return p
 
 

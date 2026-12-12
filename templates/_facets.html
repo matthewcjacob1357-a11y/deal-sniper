@@ -7,6 +7,7 @@
 <div><label for="f-size">Size <span class="mut">(e.g. M · 42 · US 9 · 27cm · KR 270)</span></label><input id="f-size" name="size" value="{{ fc.size }}" list="size-list" placeholder="any size" style="width:190px" autocomplete="off"></div>
 <label style="margin:0 0 8px"><input type="checkbox" name="strict" value="1" style="width:auto" {{ 'checked' if fc.strict }}> only listings that say the gender</label>
 <label style="margin:0 0 8px"><input type="checkbox" name="unk" value="1" style="width:auto" {{ 'checked' if fc.unk }}> keep listings with no size</label>
+<label style="margin:0 0 8px" title="Yahoo! Auctions Japan auctions that haven't ended; prices shown are estimated final prices"><input type="checkbox" name="auction" value="1" style="width:auto" {{ 'checked' if fc.auction }}> live auctions only</label>
 <div><button class="btn sec">Apply</button></div>
 <datalist id="size-list">{% for s in size_suggestions %}<option value="{{ s }}">{% endfor %}</datalist>
 </form>

@@ -185,10 +185,12 @@ def reverb(params, query):
 
 
 # ---------------------------------------------------------------- Yahoo! Auctions Japan
-# Search pages are robots-allowed and ship listings in __NEXT_DATA__. Only
-# buy-now / fixed-price items are kept (a live auction's current bid is not a
-# price). Listings are converted JPY->USD and are NOT added to the US comp pool;
-# they are scored against it with landed cost (proxy fee + intl shipping + duty).
+# Search pages are robots-allowed and ship listings in __NEXT_DATA__ (only `p=`: the sort params s1/o1 are
+# robots-disallowed, so ordering is done locally). Buy-now / fixed-price items are kept at their price. Live
+# auctions are kept too, with their end time, bid count and watchers: dealsniper/auctions.py turns the current bid
+# into an estimated final price (bids, time left, and Yahoo's own closed-auction results for the same search), and
+# that estimate is the listing's `price` everywhere (filters, flip math, landed cost). Listings are converted
+# JPY->USD and are NOT added to the US comp pool; they are scored against it with landed cost.
 _JPY = {"rate": None, "ts": 0}
 
 
@@ -210,19 +212,50 @@ _YJ_COND = {"NEW": "New", "UNUSED": "New", "USED10": "Like new", "USED20": "Gent
             "USED40": "Used", "USED60": "Used (fair)", "USED80": "Worn"}
 
 
-def parse_yahoojp(html, rate):
+def _yj_items(html):
     m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
     if not m:
         return []
     d = json.loads(m.group(1))
-    items = ((((d.get("props") or {}).get("pageProps") or {}).get("initialState") or {})
-             .get("search", {}).get("items", {}).get("listing", {}).get("items")) or []
+    return ((((d.get("props") or {}).get("pageProps") or {}).get("initialState") or {})
+            .get("search", {}).get("items", {}).get("listing", {}).get("items")) or []
+
+
+def _ts(iso):
+    """'2026-12-13T21:53:13+09:00' -> epoch seconds (None if missing/unparseable)."""
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(str(iso)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(v):
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def parse_yahoojp(html, rate):
     out = []
-    for it in items:
-        yen = it.get("buyNowPrice") or (it.get("price") if it.get("isFixedPrice") else 0)
+    for it in _yj_items(html):
+        fixed = bool(it.get("isFixedPrice"))
+        bid_yen = it.get("price") or 0
+        bn_yen = it.get("buyNowPrice") or 0
+        auction = None
+        if fixed:
+            yen = bn_yen or bid_yen
+        else:   # a live auction (maybe with a buy-now ceiling): price = current bid until auctions.apply() estimates it
+            yen = bid_yen or bn_yen
+            ends = _ts(it.get("endTime"))
+            if ends:
+                auction = {"bid": round(bid_yen * rate, 2), "bid_jpy": bid_yen, "bids": _int(it.get("bidCount")),
+                           "watchers": _int(it.get("watchCount")), "ends_at": ends,
+                           "buy_now": round(bn_yen * rate, 2) if bn_yen else None}
         if not yen:
             continue
-        ship_yen = it.get("buyNowPriceShippingFee") or 0
+        ship_yen = (it.get("buyNowPriceShippingFee") if fixed else it.get("currentPriceShippingFee")) or 0
         out.append({
             "platform": "Yahoo JP", "id": f"yj-{it.get('auctionId')}", "title": it.get("title") or "",
             "price": round(yen * rate, 2), "shipping": round(ship_yen * rate, 2), "currency": "USD",
@@ -230,15 +263,40 @@ def parse_yahoojp(html, rate):
             "url": f"https://auctions.yahoo.co.jp/jp/auction/{it.get('auctionId')}",
             "image": it.get("imageUrl") or "", "seller": ((it.get("seller") or {}).get("userId") or ""),
             "location": "Japan", "listed_at": it.get("startTime") or "", "size": "",
-            "extra": f"JPY {yen:,}", "comp": False, "import": True,
+            "extra": f"JPY {yen:,}" + (f" (current bid, {auction['bids']} bids)" if auction else ""),
+            "comp": False, "import": True, "auction": auction,
         })
+    return out
+
+
+def parse_yahoojp_closed(html, rate):
+    """Yahoo's closed-auction results (/closedsearch/closedsearch?p=..., robots-allowed): what items actually sold
+    for. -> [{title, price (USD), bids, auction (True = competitive auction, False = sold at a fixed/buy-now price),
+    ended_at}]"""
+    out = []
+    for it in _yj_items(html):
+        yen = it.get("price") or 0
+        if not yen:
+            continue
+        bids = _int(it.get("bidCount"))
+        out.append({"platform": "Yahoo JP", "title": it.get("title") or "", "price": round(yen * rate, 2),
+                    "bids": bids, "auction": not it.get("isFixedPrice") and bids >= 2,
+                    "ended_at": _ts(it.get("endTime")), "condition": _YJ_COND.get(it.get("itemCondition") or "", "Not specified")})
     return out
 
 
 def yahoojp(params, query, timeout=25):
     q = params.get("query") or query
-    url = "https://auctions.yahoo.co.jp/search/search?" + urllib.parse.urlencode({"p": q, "s1": "new", "o1": "d"})
+    url = "https://auctions.yahoo.co.jp/search/search?" + urllib.parse.urlencode({"p": q})
     return parse_yahoojp(get(url, timeout=timeout).decode("utf-8", "ignore"), jpy_usd())
+
+
+CLOSED_TTL = int(os.environ.get("DS_YJ_CLOSED_TTL", str(6 * 3600)))   # sold prices move slowly: one request / query / 6 h
+
+
+def yahoojp_closed(query, timeout=25):
+    url = "https://auctions.yahoo.co.jp/closedsearch/closedsearch?" + urllib.parse.urlencode({"p": query})
+    return parse_yahoojp_closed(get(url, timeout=timeout, ttl=CLOSED_TTL).decode("utf-8", "ignore"), jpy_usd())
 
 
 # ---------------------------------------------------------------- shared FX for imports
@@ -584,7 +642,7 @@ REGION = {"Grailed": "US", "Poshmark": "US", "eBay": "US", "2nd Street USA": "US
 
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
-    "yahoojp": ("live", "Yahoo! Auctions Japan search (robots-allowed), buy-now items only; JPY->USD; scored with landed cost, kept out of the US comp pool."),
+    "yahoojp": ("live", "Yahoo! Auctions Japan search (robots-allowed): buy-now items, plus live auctions priced at an estimated final price (bids, time left, Yahoo closed-auction results); JPY->USD; scored with landed cost, kept out of the US comp pool."),
     "grailed": ("live", "Designer, designer/category and /categories pages (robots-allowed). /search and /sold are disallowed."),
     "poshmark": ("live", "Brand and category pages with ?query= (robots-allowed), gzip required (uncompressed pages time out). /search is disallowed."),
     "secondstreet": ("live", "2nd STREET USA Shopify store search (/search is robots-allowed): graded, authenticated used designer from the Japanese chain's US stores; USD; US comp."),

@@ -1,7 +1,7 @@
 """Polite HTTP: robots.txt checked per host, one request at a time per host with a
 minimum gap, short in-memory cache. Sites that refuse (401/403/429) raise Blocked;
 we never retry around a block."""
-import gzip, http.client, os, threading, time, urllib.error, urllib.parse, urllib.request, urllib.robotparser
+import gzip, http.client, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 
 UA = os.environ.get(
     "DS_USER_AGENT",
@@ -19,24 +19,86 @@ class Blocked(Exception):
     """Source refused the request or robots.txt disallows it."""
 
 
+class Robots:
+    """robots.txt per RFC 9309 (what Google and Yahoo! JAPAN document): the group for our user agent (else `*`),
+    `*` and `$` wildcards, and the LONGEST matching rule wins (Allow on a tie). urllib.robotparser takes the first
+    match in file order and treats `*` literally, so it both over-blocks (Yahoo's `Allow: /closedsearch/closedsearch`
+    after `Disallow: /closedsearch/`) and under-blocks (`Disallow: /search/*?*s1=`)."""
+
+    def __init__(self, text="", allow_all=False, disallow_all=False):
+        self.allow_all, self.disallow_all = allow_all, disallow_all
+        self.groups = self._parse(text or "")
+
+    @staticmethod
+    def _parse(text):
+        groups, agents, rules, last_was_agent = [], [], [], False
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if ":" not in line:
+                continue
+            k, v = (x.strip() for x in line.split(":", 1))
+            k = k.lower()
+            if k == "user-agent":
+                if not last_was_agent and agents:
+                    groups.append((agents, rules))
+                    agents, rules = [], []
+                agents.append(v.lower())
+                last_was_agent = True
+            elif k in ("allow", "disallow"):
+                last_was_agent = False
+                if agents and (v or k == "allow"):
+                    rules.append((k == "allow", v))
+            else:
+                last_was_agent = False if k != "sitemap" else last_was_agent
+        if agents:
+            groups.append((agents, rules))
+        return groups
+
+    @staticmethod
+    def _match(pattern, path):
+        if not pattern:
+            return False
+        end = pattern.endswith("$")
+        rx = "".join(".*" if ch == "*" else re.escape(ch) for ch in (pattern[:-1] if end else pattern))
+        return re.match(rx + ("$" if end else ""), path) is not None
+
+    def rules_for(self, ua):
+        token = ua.split("/")[0].strip().lower()
+        mine = [r for a, r in self.groups if any(x != "*" and x in token for x in a)]
+        if mine:
+            return [x for r in mine for x in r]
+        return [x for a, r in self.groups if "*" in a for x in r]
+
+    def can_fetch(self, ua, url):
+        if self.disallow_all:
+            return False
+        if self.allow_all:
+            return True
+        p = urllib.parse.urlsplit(url)
+        path = (p.path or "/") + (("?" + p.query) if p.query else "")
+        best = None   # (length, allow)
+        for allow, pat in self.rules_for(ua):
+            if self._match(pat, path) or self._match(urllib.parse.unquote(pat), urllib.parse.unquote(path)):
+                cand = (len(pat), allow)
+                if best is None or cand[0] > best[0] or (cand[0] == best[0] and allow):
+                    best = cand
+        return True if best is None else best[1]
+
+
 def robots_ok(url):
     p = urllib.parse.urlsplit(url)
     base = f"{p.scheme}://{p.netloc}"
     with _lock:
         hit = _robots.get(base)
     if hit is None or time.time() - hit[1] > 86400:
-        rp = urllib.robotparser.RobotFileParser()
         try:
             req = urllib.request.Request(base + "/robots.txt", headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=15) as r:
-                rp.parse(r.read().decode("utf-8", "ignore").splitlines())
+                rp = Robots(r.read(500_000).decode("utf-8", "ignore"))
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                rp.disallow_all = True
-            else:
-                rp.allow_all = True
+            rp = Robots(disallow_all=True) if e.code in (401, 403) else Robots(allow_all=True)
         except Exception:
-            rp.allow_all = True
+            rp = Robots(allow_all=True)
         hit = (rp, time.time())
         with _lock:
             _robots[base] = hit
