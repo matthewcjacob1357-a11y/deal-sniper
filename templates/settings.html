@@ -1,19 +1,19 @@
 {% extends "base.html" %}{% block body %}
-<form method="post" class="card"><input type="hidden" name="display" value="1"><b style="font-size:18px">Display &amp; Image Size</b>
-<p class="mut">Make listing photos bigger and the feed more product-image focused. Applies instantly on every page (feed, watches, image search), is remembered on this device, and needs no login. You can also flip it any time from the toggle in the page header.</p>
+<form method="post" class="card"><input type="hidden" name="display" value="1"><h1 class="h1">Display &amp; Image Size</h1>
+<p class="sub">Make listing photos bigger and the feed more product-image focused. Applies instantly on every page (feed, watches, image search), is remembered on this device, and needs no login. You can also flip it any time from the toggle in the page header.</p>
 <label>Layout</label><div class="optrow"><label><input type="radio" name="view" value="gallery" data-dsr="view" {{ 'checked' if ds_view == 'gallery' }}> <b>Product Gallery</b> <span class="mut">big photo cards</span></label>
 <label><input type="radio" name="view" value="table" data-dsr="view" {{ 'checked' if ds_view == 'table' }}> <b>Compact Table</b> <span class="mut">dense rows with every number</span></label></div>
 <label>Image size</label><div class="optrow"><label><input type="radio" name="img_size" value="standard" data-dsr="img" {{ 'checked' if ds_img == 'standard' }}> Standard <span class="mut">(gallery 4 across · table 64 px)</span></label>
 <label><input type="radio" name="img_size" value="large" data-dsr="img" {{ 'checked' if ds_img == 'large' }}> Large <span class="mut">(3 across · 110 px)</span></label>
 <label><input type="radio" name="img_size" value="xl" data-dsr="img" {{ 'checked' if ds_img == 'xl' }}> XL <span class="mut">(2 across · 160 px)</span></label></div>
-<label>Language</label><div class="optrow"><input type="hidden" name="auto_translate" value="0"><label><input type="checkbox" name="auto_translate" value="1" id="auto-translate" {{ 'checked' if ds_tr }}> <b>Auto-translate listings (EN)</b> <span class="mut">Japanese and Korean titles are shown in English everywhere (feed, watches, image search, saved, /feed.json); the original title stays in the <span class="pill tr" style="margin:0">EN</span> tooltip. Turn off to see the raw marketplace titles.</span></label></div>
-<p><button class="btn">Save display settings</button></p></form>
+<label>Language</label><div class="optrow"><input type="hidden" name="auto_translate" value="0"><label style="max-width:760px;display:block;line-height:1.6"><input type="checkbox" name="auto_translate" value="1" id="auto-translate" {{ 'checked' if ds_tr }} style="vertical-align:-2px;margin-right:6px"> <b>Auto-translate listings (EN)</b> <span class="mut">Japanese and Korean titles are shown in English everywhere (feed, watches, image search, saved, /feed.json); the original title stays in the <span class="pill tr" style="margin:0">EN</span> tooltip. Turn off to see the raw marketplace titles.</span></label></div>
+<p style="margin-top:16px"><button class="btn">Save display settings</button></p></form>
 {% if is_admin %}
-<form method="post" class="card"><b style="font-size:18px">Alert destinations</b>
-<p class="mut">Alerts fire on a new listing (or a ≥5% price drop) that clears the watch's discount, profit and confidence bars. The first scan of a watch only builds its comp pool.</p>
+<form method="post" class="card"><h2 class="h2">Alert destinations</h2>
+<p class="sub" style="margin-top:0">Alerts fire on a new listing (or a ≥5% price drop) that clears the watch's discount, profit and confidence bars. The first scan of a watch only builds its comp pool.</p>
 <label>Discord webhook URL {% if discord %}<span class="good">(set: {{ discord }})</span>{% endif %}</label><input name="discord_webhook" placeholder="https://discord.com/api/webhooks/… (type __clear__ to remove)">
 <label>Generic webhook URL (JSON POST — ntfy, Zapier, Make, Home Assistant…) {% if generic %}<span class="good">(set: {{ generic }})</span>{% endif %}</label><input name="generic_webhook" placeholder="https://…">
-<p><button class="btn">Save</button> <button class="btn sec" name="test" value="1">Save &amp; send test</button></p>
+<p style="display:flex;gap:8px;margin-top:16px"><button class="btn">Save</button><button class="btn sec" name="test" value="1">Save &amp; send test</button></p>
 <p class="mut">Pull instead of push: <a href="{{ url_for('feed') }}">/feed.json</a> (params: watch, platform, min_score, limit, q, min_price, max_price, gender, size, sort, dir).</p></form>
-{% else %}<div class="card"><b>Alert destinations</b><p class="mut">Discord / webhook alerts are managed by the site admin. <a href="{{ url_for('login', next=request.path) }}">Admin log in</a>.</p></div>{% endif %}
-<div class="card"><b>Fee table used for net profit</b><table>{% for k,f in fees.items() %}<tr><td>{{ k }}</td><td>{{ f.label }}</td></tr>{% endfor %}</table></div>{% endblock %}
+{% else %}<div class="card"><h2 class="h2">Alert destinations</h2><p class="sub" style="margin-top:0">Discord / webhook alerts are managed by the site admin. <a href="{{ url_for('login', next=request.path) }}">Admin log in</a>.</p></div>{% endif %}
+<div class="card"><h2 class="h2">Fee table used for net profit</h2><table>{% for k,f in fees.items() %}<tr><td>{{ k }}</td><td>{{ f.label }}</td></tr>{% endfor %}</table></div>{% endblock %}

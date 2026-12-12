@@ -1,12 +1,12 @@
-<form method="get" class="facets" action="{{ request.path }}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:8px">
+<form method="get" class="facets" action="{{ request.path }}">
 {% for k, v in keep_args() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-<div class="f-q"><label for="f-q">Search <span class="mut">(title, brand, seller · press /)</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="e.g. stone island, leather" maxlength="80" data-qsearch autocomplete="off"></div>
-<div><label for="f-min">Min $</label><input id="f-min" name="min_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.min_price|num }}" placeholder="0" style="width:96px"></div>
-<div><label for="f-max">Max $</label><input id="f-max" name="max_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.max_price|num }}" placeholder="any" style="width:96px"></div>
-<div><label for="f-gender">Gender</label><select id="f-gender" name="gender" style="width:130px"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if fc.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
-<div><label for="f-size">Size <span class="mut">(e.g. M, L · 42 · US 9)</span></label><input id="f-size" name="size" value="{{ fc.size }}" list="size-list" placeholder="any size" style="width:190px" autocomplete="off"></div>
-<label style="margin:0 0 8px"><input type="checkbox" name="strict" value="1" style="width:auto" {{ 'checked' if fc.strict }}> only listings that say the gender</label>
-<label style="margin:0 0 8px"><input type="checkbox" name="unk" value="1" style="width:auto" {{ 'checked' if fc.unk }}> keep listings with no size</label>
+<div class="f-q"><label for="f-q">Search <span class="mut">· press /</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="Title, brand or seller" maxlength="80" data-qsearch autocomplete="off"></div>
+<div><label for="f-min">Min $</label><input id="f-min" name="min_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.min_price|num }}" placeholder="0" class="w-num"></div>
+<div><label for="f-max">Max $</label><input id="f-max" name="max_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.max_price|num }}" placeholder="any" class="w-num"></div>
+<div><label for="f-gender">Gender</label><select id="f-gender" name="gender" class="w-sel"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if fc.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
+<div><label for="f-size">Size</label><input id="f-size" name="size" value="{{ fc.size }}" list="size-list" placeholder="M, L · 42 · US 9" class="w-size" autocomplete="off"></div>
+<label class="check"><input type="checkbox" name="strict" value="1" {{ 'checked' if fc.strict }}> Stated gender only</label>
+<label class="check"><input type="checkbox" name="unk" value="1" {{ 'checked' if fc.unk }}> Keep no-size listings</label>
 <div><button class="btn sec">Apply</button></div>
 <datalist id="size-list">{% for s in size_suggestions %}<option value="{{ s }}">{% endfor %}</datalist>
 </form>

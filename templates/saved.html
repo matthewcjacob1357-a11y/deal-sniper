@@ -1,12 +1,12 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
-<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><b style="font-size:18px">♥ Saved listings</b><br>
-<span class="mut">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</span></div>
-<div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="f-q"><label for="sv-q">Filter saved <span class="mut">(press /)</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<section class="card"><div class="pagehead" style="align-items:flex-end"><div><h1 class="h1">Saved listings</h1>
+<p class="sub">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</p></div>
+<div class="actions" style="align-items:flex-end"><div class="f-q"><label for="sv-q" style="margin-top:0">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
 <button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
-<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
+<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></section>
 <div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
-<div class="card v-table" id="sv-tbl" style="padding:0 14px"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
+<div class="card v-table" id="sv-tbl"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-rows');
@@ -23,13 +23,13 @@ function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(
  if(web(l.image)){var im=new Image();im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';ph.appendChild(im)}else ph.appendChild(el('span','noimg','No photo'));
  ph.appendChild(el('span','tl',l.platform||''));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
  var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);bd.appendChild(el('div','pr',money(l.price)));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
- var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';vb.appendChild(rm);bd.appendChild(vb);a.appendChild(bd);return a}
+ var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';vb.appendChild(rm);bd.appendChild(vb);a.appendChild(bd);return a}
 function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('data-l',JSON.stringify(l));
  if(web(l.image)){var b=el('button','zm thb');b.type='button';b.title='Zoom photo';b.setAttribute('aria-label','Zoom photo');var im=new Image();im.className='th';im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';b.appendChild(im);lw.appendChild(b)}
  t0.appendChild(lw);tr.appendChild(t0);
  var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
  tr.appendChild(el('td',null,money(l.price)));tr.appendChild(el('td','mut',ago(l.savedAt)));
- var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';t4.appendChild(rm);tr.appendChild(t4);return tr}
+ var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';t4.appendChild(rm);tr.appendChild(t4);return tr}
 function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),list=all.filter(function(l){var tx=((l.title||'')+' '+(l.en||'')+' '+(l.platform||'')).toLowerCase();return terms.every(function(t){return tx.indexOf(t)>-1})});
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s');
