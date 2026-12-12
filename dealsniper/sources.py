@@ -4,7 +4,7 @@ fixtures) and a fetch wrapper. Every listing is normalised to the same dict:
 platform, id, title, price, shipping, currency, condition, url, image, seller,
 location, listed_at, extra
 """
-import base64, html as htmlmod, json, os, re, time, urllib.parse, urllib.request
+import base64, html as htmlmod, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 
 from .fetch import Blocked, get
 
@@ -452,58 +452,119 @@ def bunjang(params, query, timeout=25):
 
 # ---------------------------------------------------------------- eBay (official Browse API)
 # Search pages (/sch, /*_kw) are disallowed by robots.txt and the old RSS feed
-# returns 403, so eBay only turns on when free Browse API keys are present.
+# returns 403, so eBay only turns on when free Browse API keys are present
+# (developer.ebay.com, Production keyset, "Client Credentials" app token; 5,000 calls/day free).
+# eBay US is a domestic source: US-located items only, used as market comps like Grailed/Poshmark.
+EBAY_API = "https://api.ebay.com"
+EBAY_CATEGORY = "11450"        # Clothing, Shoes & Accessories (top level: covers menswear, womenswear, sneakers)
 _tok = {"t": None, "exp": 0}
+_tok_lock = threading.Lock()
+# conditionId -> the app's condition labels (filters.COND_MAP wording)
+# (apparel: 1000 new with tags, 1500 new without tags, 1750 new with defects, 2990/3000/3010 pre-owned excellent/good/fair)
+_E_COND = {"1000": "New with tags", "1500": "New", "1750": "Flawed", "2750": "Like new", "2990": "Like new",
+           "3000": "Used - good", "3010": "Used (fair)", "4000": "Gently used", "5000": "Used - good", "6000": "Used (fair)"}
 
 
 def ebay_enabled():
     return bool(os.environ.get("EBAY_CLIENT_ID") and os.environ.get("EBAY_CLIENT_SECRET"))
 
 
-def _ebay_token():
-    if _tok["t"] and time.time() < _tok["exp"] - 60:
+def _ebay_token(timeout=20):
+    """Application access token (client-credentials grant), cached until a minute before it expires."""
+    with _tok_lock:
+        if _tok["t"] and time.time() < _tok["exp"] - 60:
+            return _tok["t"]
+        cred = base64.b64encode(f"{os.environ['EBAY_CLIENT_ID'].strip()}:{os.environ['EBAY_CLIENT_SECRET'].strip()}"
+                                .encode()).decode()
+        body = urllib.parse.urlencode({"grant_type": "client_credentials",
+                                       "scope": EBAY_API + "/oauth/api_scope"}).encode()
+        req = urllib.request.Request(EBAY_API + "/identity/v1/oauth2/token", data=body, headers={
+            "Authorization": "Basic " + cred, "Content-Type": "application/x-www-form-urlencoded"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                j = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403):   # wrong/disabled keyset; never retried around
+                raise Blocked(f"eBay rejected the API keys (HTTP {e.code}): check EBAY_CLIENT_ID/SECRET are the "
+                              "Production keyset and the account-deletion endpoint is verified")
+            raise
+        _tok.update(t=j["access_token"], exp=time.time() + int(j.get("expires_in", 7200)))
         return _tok["t"]
-    cred = base64.b64encode(f"{os.environ['EBAY_CLIENT_ID']}:{os.environ['EBAY_CLIENT_SECRET']}".encode()).decode()
-    body = urllib.parse.urlencode({"grant_type": "client_credentials",
-                                   "scope": "https://api.ebay.com/oauth/api_scope"}).encode()
-    req = urllib.request.Request("https://api.ebay.com/identity/v1/oauth2/token", data=body, headers={
-        "Authorization": "Basic " + cred, "Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        j = json.load(r)
-    _tok.update(t=j["access_token"], exp=time.time() + int(j.get("expires_in", 7200)))
-    return _tok["t"]
+
+
+def _ebay_ship(it):
+    """Cheapest stated shipping to the US (0.0 when free), None when it is calculated at checkout."""
+    best = None
+    for o in it.get("shippingOptions") or []:
+        v = (o.get("shippingCost") or {}).get("value")
+        if v is None:
+            if (o.get("shippingCostType") or "").upper() == "FREE":
+                v = 0
+            else:
+                continue
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        best = v if best is None else min(best, v)
+    return best
 
 
 def parse_ebay(data):
     out = []
     for it in (data or {}).get("itemSummaries", []):
-        ship = ((it.get("shippingOptions") or [{}])[0].get("shippingCost") or {}).get("value")
+        opts = set(it.get("buyingOptions") or [])
+        if opts and not opts & {"FIXED_PRICE", "BEST_OFFER"}:
+            continue                      # auction-only: the shown price is just the current bid
+        pr = it.get("price") or {}
+        try:
+            price = float(pr.get("value") or 0)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0 or (pr.get("currency") or "USD") != "USD":
+            continue
+        loc = it.get("itemLocation") or {}
+        if (loc.get("country") or "US") != "US":
+            continue                      # US comps only (the search asks for US-located items too)
+        cats = [c.get("categoryName") or "" for c in it.get("categories") or []]
+        img = (it.get("image") or {}).get("imageUrl") or ((it.get("thumbnailImages") or [{}])[0].get("imageUrl") or "")
+        iid = it.get("legacyItemId") or (it.get("itemId") or "").replace("v1|", "").split("|")[0]
+        if not iid:
+            continue
         out.append({
-            "platform": "eBay", "id": "ebay-" + (it.get("itemId") or ""), "title": it.get("title") or "",
-            "price": float((it.get("price") or {}).get("value") or 0),
-            "shipping": float(ship) if ship is not None else None,
-            "currency": (it.get("price") or {}).get("currency") or "USD",
-            "condition": it.get("condition") or "Not specified", "url": it.get("itemWebUrl") or "",
-            "image": (it.get("image") or {}).get("imageUrl") or "",
+            "platform": "eBay", "id": "ebay-" + iid, "title": it.get("title") or "",
+            "price": price, "shipping": _ebay_ship(it), "currency": "USD",
+            "condition": _E_COND.get(str(it.get("conditionId") or ""), it.get("condition") or "Not specified"),
+            "url": (it.get("itemWebUrl") or f"https://www.ebay.com/itm/{iid}").split("?")[0],
+            # s-l1600 originals are ~300 KB; s-l500 is plenty for thumbnails, pHash and CLIP
+            "image": re.sub(r"/s-l\d+\.", "/s-l500.", img),
             "seller": (it.get("seller") or {}).get("username") or "",
-            "location": ((it.get("itemLocation") or {}).get("postalCode") or ""),
+            "location": ", ".join(x for x in (loc.get("city"), loc.get("stateOrProvince")) if x) or "US",
             "listed_at": it.get("itemCreationDate") or "", "size": "",
-            "extra": " ".join(it.get("buyingOptions") or []),
+            "extra": " · ".join(x for x in [" / ".join(cats)] + sorted(opts) if x),
+            "gender": " ".join(cats),     # "Men's Shoes" / "Women's Clothing" -> facets.infer_gender
         })
     return out
 
 
-def ebay(params, query):
+def ebay_url(params, query=""):
+    q = {"q": (params.get("query") or query or "").strip(), "limit": "100", "sort": "newlyListed",
+         "category_ids": str(params.get("category_ids") or EBAY_CATEGORY), "filter": "itemLocationCountry:US"}
+    return EBAY_API + "/buy/browse/v1/item_summary/search?" + urllib.parse.urlencode(q)
+
+
+def ebay(params, query, timeout=25):
     if not ebay_enabled():
-        raise Blocked("eBay Browse API keys not set yet (developer account pending approval)")
-    q = {"q": params.get("query") or query, "limit": "100", "sort": "newlyListed",
-         "filter": "buyingOptions:{FIXED_PRICE|BEST_OFFER},priceCurrency:USD"}
-    if params.get("category_ids"):
-        q["category_ids"] = params["category_ids"]
-    body = get("https://api.ebay.com/buy/browse/v1/item_summary/search?" + urllib.parse.urlencode(q),
-               headers={"Authorization": "Bearer " + _ebay_token(), "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"},
-               check_robots=False)
-    return parse_ebay(json.loads(body))
+        raise Blocked("eBay Browse API keys not set yet (add EBAY_CLIENT_ID / EBAY_CLIENT_SECRET)")
+    if not (params.get("query") or query or "").strip():
+        return []
+    zip_ = re.sub(r"\D", "", os.environ.get("DS_EBAY_ZIP", "10001"))[:5] or "10001"
+    body = get(ebay_url(params, query), timeout=timeout, ttl=600, check_robots=False, gap=1, headers={
+        "Authorization": "Bearer " + _ebay_token(timeout), "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
+        "Accept": "application/json",
+        # shipping costs are quoted to this location; a generic ZIP, never a visitor's
+        "X-EBAY-C-ENDUSERCTX": f"contextualLocation=country=US,zip={zip_}"})
+    return brand_filter(parse_ebay(json.loads(body)), params)
 
 
 # ---------------------------------------------------------------- registry
@@ -532,7 +593,7 @@ STATUS = {
     "vsp": ("live", "VSP Consignment (Calgary) Shopify search (robots-allowed), authenticated luxury consignment; USD presentment prices; landed cost CA->US; not a US comp."),
     "craigslist": ("live", "Search pages' static result list, any metro, any category (e.g. pta = auto parts)."),
     "reverb": ("live", "Public listings API, no key needed. Best for audio/music electronics."),
-    "ebay": ("pending", "Official Browse API; turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),
+    "ebay": ("pending", "Official Browse API (free keys, 5,000 calls/day): US-located Buy It Now / Best Offer items in Clothing, Shoes & Accessories; US comp. Turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),
     "depop": ("blocked", "Returns HTTP 403 to automated requests (robots.txt too)."),
     "vestiaire": ("blocked", "/search and /api are robots-disallowed; brand/category pages render client-side."),
     "therealreal": ("blocked", "Returns HTTP 403."),

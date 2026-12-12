@@ -355,6 +355,8 @@ def _sources_from_simple(f):
         src["bunjang"] = {"query": en}
         if info.get("known"):
             src["vsp"] = {"query": en, "brand": brx}
+        if ebay_enabled():
+            src["ebay"] = {"query": en, "brand": brx}
     if src.get("yahoojp"):
         src["rakuma"] = {"query": src["yahoojp"]["query"], **({"brand": brx} if brx else {})}
     return src
@@ -739,6 +741,43 @@ def sources():
     return render_template("sources.html", status=STATUS, ebay=ebay_enabled())
 
 
+app.jinja_env.globals["ebay_on"] = ebay_enabled
+
+
+def _ebay_endpoint():
+    """The exact URL registered on eBay's Marketplace Account Deletion page (EBAY_DELETION_ENDPOINT), else this
+    request's own URL as https (Render terminates TLS in front of gunicorn)."""
+    return (os.environ.get("EBAY_DELETION_ENDPOINT") or re.sub(r"^http://", "https://", request.base_url)).strip()
+
+
+@app.route("/ebay/account-deletion", methods=["GET", "POST"])
+def ebay_account_deletion():
+    """eBay Marketplace Account Deletion webhook (required before eBay enables a Production keyset).
+    GET ?challenge_code= -> {"challengeResponse": sha256(code + verification token + endpoint)}.
+    POST notification -> forget that eBay user: blank the seller name on every stored eBay listing and photo.
+    Only a seller name is ever stored, so blanking it is the whole deletion (and harmless if a POST is spoofed)."""
+    token = os.environ.get("EBAY_VERIFICATION_TOKEN", "").strip()
+    if not token:
+        abort(404)
+    if request.method == "GET":
+        code = request.args.get("challenge_code", "")
+        if not code:
+            abort(400)
+        digest = hashlib.sha256((code + token + _ebay_endpoint()).encode()).hexdigest()
+        return jsonify(challengeResponse=digest)
+    if (request.content_length or 0) > 64 * 1024:
+        abort(413)
+    j = request.get_json(silent=True) or {}
+    data = (j.get("notification") or {}).get("data") or {}
+    names = [str(data.get(k)).strip() for k in ("username", "userId") if data.get(k)]
+    if names:
+        ph = ",".join("?" * len(names))
+        with db.conn() as c:
+            c.execute(f"UPDATE listings SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE photo_index SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+    return "", 204
+
+
 @app.route("/engine")
 def engine():
     with db.conn() as c:
@@ -768,7 +807,9 @@ def healthz():
                     "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
                     "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
                     "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
-                    "translate": translate.stats()}), (200 if dbok else 503)
+                    "translate": translate.stats(),
+                    "ebay": {"keys": ebay_enabled(), "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}}), \
+        (200 if dbok else 503)
 
 
 def _inline_poller():
