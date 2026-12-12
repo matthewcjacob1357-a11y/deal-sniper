@@ -321,7 +321,7 @@ def test_watch_page_filters_both_tabs(client):
         assert q["gender"] == ["womens"] and q["size"] == ["S"] and q["platform"] == ["VSP"]
     # filters + sort together
     html = c.get("/watch/1?gender=mens&sort=price&dir=asc").get_data(as_text=True)
-    prices = [int(p.replace(",", "")) for p in re.findall(r"<td>\$([\d,]+)</td>", html)]
+    prices = [int(p.replace(",", "")) for p in re.findall(r'<td>\$([\d,]+)(?:</td>| <span class="landed)', html)]   # imports carry "+ $X landed"
     assert prices == sorted(prices) and len(prices) == 5
 
 
