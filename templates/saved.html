@@ -53,8 +53,9 @@ var shipSeq=0;
 function ship(list){if(!list.length)return;var seq=++shipSeq;
  fetch('{{ url_for("api_ship_quote") }}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:list.map(function(l){return {platform:l.platform,title:l.title,en:l.en,price:l.price}})})})
  .then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||seq!==shipSeq)return;
-  j.quotes.forEach(function(q,i){var txt,tip;if(q&&q.total){txt='+'+money(q.total)+' ship & duty → '+j.country;tip=q.note}else if(!q&&j.country!=='US'){txt='ships from US';tip="US marketplace: the seller's own international shipping is not estimated"}else return;
-   [gal.children[i]&&gal.children[i].querySelector('.mt'),rows.children[i]&&rows.children[i].querySelector('td:nth-child(2) .mut')].forEach(function(t){if(!t)return;var s=el('span',q&&q.total?'shipest':'mut',txt);s.title=tip;t.appendChild(document.createTextNode(' · '));t.appendChild(s)})})}).catch(function(){})}
+  j.quotes.forEach(function(q,i){var s;if(q&&q.total){s=el('span','landed shipest',' + '+money(q.total)+' ');s.appendChild(el('small',null,'landed → '+j.country));s.title=q.note}
+   else if(!q&&j.country!=='US'){s=el('span','landed mut',' ');s.appendChild(el('small',null,'+ intl shipping (ships from US)'));s.title="US marketplace: the seller's own international shipping is not estimated"}else return;
+   [gal.children[i]&&gal.children[i].querySelector('.pr'),rows.children[i]&&rows.children[i].querySelector('td:nth-child(3)')].forEach(function(t){if(t)t.appendChild(s.cloneNode(true))})})}).catch(function(){})}
 $('sv-q').addEventListener('input',render);$('sv-sort').addEventListener('change',render);$('sv-auc').addEventListener('change',render);
 $('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});

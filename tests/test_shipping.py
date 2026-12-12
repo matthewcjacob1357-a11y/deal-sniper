@@ -160,7 +160,8 @@ def test_feed_and_watch_tabs_show_the_estimate(client, view):
     for url in ("/", "/watch/1", "/watch/1?tab=flagged"):
         for cc in ("US", "DE"):
             h = c.get(url + ("&" if "?" in url else "?") + "country=" + cc).get_data(as_text=True)
-            assert re.search(r"ship &amp; duty → " + cc, h), (url, cc)
+            # right after the item price: "$120 + $48 landed"
+            assert re.search(r'>\$[\d,]+ <span class="landed shipest" title="[^"]+">\+ \$[\d,]+ <small>landed → ' + cc, h), (url, cc)
     h = c.get("/?country=DE").get_data(as_text=True)
     assert "ships from US" in h                                  # US marketplaces abroad: not estimated
 
@@ -186,7 +187,7 @@ def test_image_search_page_and_api_show_estimate(search_app):
     c = search_app
     c.set_cookie("ds_country", "AU")
     h = c.post_search().get_data(as_text=True)
-    assert h.count("ship &amp; duty → AU") >= 2                  # table + gallery for each JP/KR/CA result
+    assert len(re.findall(r'>\$[\d,]+ <span class="landed shipest"[^>]*>\+ \$[\d,]+ <small>landed → AU', h)) >= 2   # table + gallery
     j = c.post("/api/search", data={"image_url": "https://img/q.jpg", "hint": "Stone Island jacket", "country": "CA", "live": "1"}).get_json()
     assert j["ship_country"] == "CA"
     by = {r["platform"]: r["ship"] for r in j["results"]}
@@ -195,7 +196,8 @@ def test_image_search_page_and_api_show_estimate(search_app):
 
 def test_saved_page_quotes_api(client):
     c, _ = client
-    assert "api/ship_quote" in c.get("/saved").get_data(as_text=True)
+    h = c.get("/saved").get_data(as_text=True)
+    assert "api/ship_quote" in h and "querySelector('.pr')" in h and "td:nth-child(3)" in h   # beside the price
     items = [{"platform": "Bunjang", "title": "릭오웬스 후드", "price": 150}, {"platform": "Grailed", "title": "x", "price": 9},
              "junk", {"platform": "Rakuma", "title": "パーカー", "price": "abc"}]
     j = c.post("/api/ship_quote", json={"items": items, "country": "DE"}).get_json()
