@@ -47,10 +47,10 @@ eBay's search pages are robots-disallowed, so eBay runs only through its officia
 3. **Point eBay at it.** In the developer portal: Application Keys > Production > Notifications (Marketplace
    Account Deletion). Enter an alert email, the endpoint `https://deal-sniper-8yzt.onrender.com/ebay/account-deletion`
    and the same token, then Save. eBay calls the endpoint and shows a green check when the challenge passes.
-   (If you ever serve the app from another URL, set `EBAY_DELETION_ENDPOINT` to the exact URL you registered.)
+   Set `EBAY_DELETION_ENDPOINT` to that exact registered HTTPS URL. On Render the challenge refuses to run without it.
 4. **Copy the Production keys.** On Application Keys > Production copy the App ID (Client ID) and Cert ID
    (Client Secret) into Render as `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`, and deploy. Use Production, not Sandbox.
-5. **Check.** `/healthz` shows `"ebay": {"keys": true, "deletion_webhook": true}`, `/sources` shows eBay as live, and
+5. **Check.** Log in as admin: `/healthz` shows `"ebay": {"keys": true, "deletion_webhook": true}`, `/sources` shows eBay as live, and
    on that boot every starter watch gets an eBay search once (`seeds_v5_ebay`). New watches and image searches add
    eBay automatically when a brand is known. A watch's status shows `blocked: eBay rejected the API keys` if the
    keyset is wrong or still disabled.

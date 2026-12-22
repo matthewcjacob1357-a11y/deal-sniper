@@ -28,3 +28,5 @@ services:
         sync: false
       - key: EBAY_VERIFICATION_TOKEN
         sync: false        # eBay account-deletion webhook token (32-80 chars: letters, digits, _ -)
+      - key: EBAY_DELETION_ENDPOINT
+        sync: false        # exact registered https URL; required once the verification token is set

@@ -195,6 +195,11 @@ def test_index_mentions_ebay_status(client, monkeypatch, nokeys):
     monkeypatch.setenv("EBAY_CLIENT_ID", "x")
     monkeypatch.setenv("EBAY_CLIENT_SECRET", "y")
     assert "eBay soon" not in c.get("/").get_data(as_text=True)
+    assert c.get("/healthz").get_json() == {"ok": True}
+    import app as A
+    monkeypatch.setattr(A, "ADMIN_PW", "s3cret")
+    with c.session_transaction() as s:
+        s["admin"] = True
     h = c.get("/healthz").get_json()
     assert h["ebay"] == {"keys": True, "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}
 

@@ -141,6 +141,97 @@ def test_ebay_signature_roundtrip():
         verify(body, "", get_key=lambda kid: pem.decode())
 
 
+def _admin(client, monkeypatch):
+    import app as A
+    monkeypatch.setattr(A, "ADMIN_PW", "s3cret-admin")
+    with client.session_transaction() as s:
+        s["admin"] = True
+    return A
+
+
+def test_public_healthz_is_only_ok(client, monkeypatch):
+    c, _ = client
+    assert c.get("/healthz").get_json() == {"ok": True}
+    _admin(c, monkeypatch)
+    detail = c.get("/healthz").get_json()
+    assert detail["ok"] is True and "rss_mb" in detail and "peak_rss_mb" in detail
+
+
+def test_watch_mutations_require_owner_or_admin(client, monkeypatch):
+    c, db = client
+    import app as A
+    starter = c.get("/watch/1").get_data(as_text=True)
+    assert "Scan now" not in starter and "Add reference" not in starter
+    assert c.post("/watch/1/scan").status_code == 403
+    assert c.post("/watch/1/refs", data={"image_url": "https://example.com/a.jpg"}).status_code == 403
+    with A.app.test_request_context("/", environ_base={"REMOTE_ADDR": "127.0.0.1"}):
+        owner = A.ip_hash()
+    wid = db.save_watch({"name": "Mine", "sources": {"grailed": {"paths": ["maison-margiela"]}},
+                         "resell_platform": "grailed", "created_by": owner})
+    page = c.get(f"/watch/{wid}").get_data(as_text=True)
+    assert "Scan now" in page and "Add reference" in page
+    monkeypatch.setattr(A, "start_scan", lambda w: True)
+    assert c.post(f"/watch/{wid}/scan").status_code == 302
+    assert c.post(f"/watch/{wid}/refs", data={"image_url": "http://127.0.0.1/x.jpg"}).status_code == 302
+    other = c.post(f"/watch/{wid}/scan", environ_base={"REMOTE_ADDR": "8.8.8.8"})
+    assert other.status_code == 403
+    _admin(c, monkeypatch)
+    assert "Scan now" in c.get("/watch/1").get_data(as_text=True)
+    assert c.post("/watch/1/scan").status_code == 302
+
+
+def test_global_anonymous_scan_and_live_search_caps(client, monkeypatch):
+    c, db = client
+    import app as A
+    monkeypatch.setitem(A.GLOBAL_LIMITS, "scan", (1, 3600))
+    monkeypatch.setitem(A.GLOBAL_LIMITS, "live_search", (1, 3600))
+    monkeypatch.setattr(A, "start_scan", lambda w: True)
+    with A.app.test_request_context("/", environ_base={"REMOTE_ADDR": "127.0.0.1"}):
+        owner = A.ip_hash()
+    wid = db.save_watch({"name": "Mine", "sources": {}, "resell_platform": "grailed", "created_by": owner})
+    assert c.post(f"/watch/{wid}/scan").status_code == 302
+    again = c.post(f"/watch/{wid}/scan")
+    assert again.status_code == 302
+    assert b"scan limit for this hour" in c.get(f"/watch/{wid}").data
+    first = c.post("/search", data={"mode": "live", "hint": "margiela"})
+    assert first.status_code == 200
+    second = c.post("/search", data={"mode": "live", "hint": "margiela"})
+    assert b"busy on the free server" in second.data
+    indexed = c.post("/search", data={"mode": "indexed", "hint": "margiela"})
+    assert b"busy on the free server" not in indexed.data
+
+
+def test_webhook_urls_require_https_and_discord_host():
+    with pytest.raises(Exception):
+        alerts.check_webhook("http://example.com/hook")
+    with pytest.raises(Exception):
+        alerts.check_webhook("https://example.com/hook", discord=True)
+    alerts.check_webhook("https://discord.com/api/webhooks/1/abc", discord=True)
+    alerts.check_webhook("https://ntfy.sh/deal-sniper-test")
+
+
+def test_production_ebay_challenge_needs_fixed_endpoint():
+    import subprocess
+    env = os.environ.copy()
+    env["RENDER"] = "1"
+    env["DS_SECRET_KEY"] = "test-secret-key"
+    env["DS_IP_SALT"] = "test-ip-salt"
+    env["EBAY_VERIFICATION_TOKEN"] = "dealsniper_verification_token_0123456789"
+    env.pop("EBAY_DELETION_ENDPOINT", None)
+    env.pop("DATABASE_URL", None)
+    env["DS_TRANSLATE_BACKFILL"] = "0"
+    env["DS_TRANSLATE_REMOTE"] = "0"
+    code = (
+        "import app\n"
+        "c = app.app.test_client()\n"
+        "r = c.get('/ebay/account-deletion?challenge_code=abc')\n"
+        "assert r.status_code == 404, r.status_code\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(__file__)),
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr + r.stdout
+
+
 def test_boot_requires_secrets_when_database_url_set():
     import subprocess, textwrap
     env = os.environ.copy()

@@ -12,7 +12,7 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 2. **512 MB RAM hard ceiling (Render free tier):**
    - Never load heavy ML models into RAM (keep peak RSS well under 300 MB).
    - ONNX CLIP visual search (`dealsniper/vision.py`) is lazy-loaded with weight pre-packing disabled, 1 intra-op thread, glibc `MALLOC_ARENA_MAX=2`, and `dealsniper/memory.py` helpers (`trim()`, pause background poller during live visual search + cooldown). Do not remove these guardrails.
-   - Check `/healthz` after deploying to confirm `rss_mb` and `peak_rss_mb` stay healthy.
+   - After deploying, log in as admin and check `/healthz` to confirm `rss_mb` and `peak_rss_mb` stay healthy. Anonymous `/healthz` returns only `{ok}`.
 3. **UI & Filter Parity Rule (required):**
    - Any UI, filtering, sorting, or display feature added to the main feed (`/`) **must** also apply consistently across every other listing surface:
      - `/` (main feed)

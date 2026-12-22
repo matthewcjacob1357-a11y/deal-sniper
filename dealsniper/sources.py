@@ -59,7 +59,7 @@ def grailed_url(path):
 
 def grailed(params, query, timeout=25):
     out = []
-    for path in params.get("paths", []):
+    for path in list(params.get("paths") or [])[:3]:
         out += parse_grailed(get(grailed_url(path), timeout=timeout).decode("utf-8", "ignore"))
     return out
 

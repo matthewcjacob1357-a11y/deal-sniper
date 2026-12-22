@@ -26,6 +26,8 @@ SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
           "ref": (12, 86400), "login": (8, 3600)}
+# Shared anonymous budget so many client IPs cannot stack CLIP work on the 512 MB box.
+GLOBAL_LIMITS = {"scan": (16, 3600), "live_search": (24, 3600)}
 BOOT = time.time()
 db.init()
 seeds.seed(db)
@@ -56,6 +58,23 @@ def limited(kind):
         return False
     n, win = LIMITS[kind]
     return not db.rate_ok(ip_hash(), kind, n, win)
+
+
+def global_limited(kind):
+    """Anonymous live-search and scan budget shared by every visitor. Admin is exempt."""
+    if is_admin():
+        return False
+    n, win = GLOBAL_LIMITS[kind]
+    return not db.rate_ok("global", "g_" + kind, n, win)
+
+
+def owns_watch(w):
+    """Admin, or the visitor whose created_by hash matches this watch."""
+    if is_admin():
+        return True
+    owner = (w or {}).get("created_by") or ""
+    mine = ip_hash()
+    return bool(owner) and len(owner) == len(mine) and secrets.compare_digest(owner, mine)
 
 
 def safe_next(nxt, fallback=None):
@@ -406,7 +425,7 @@ def watch(wid):
     bad = sorting.sort_rows(bad, sort, sdir)
     w["status"] = json.loads(w.get("last_status") or "{}")
     return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, count=len(good) if tab == "deals" else len(bad), base=base, sort=sort, sdir=sdir,
-                           running=_running, refs=refs, n_good=len(good), n_bad=len(bad))
+                           running=_running, refs=refs, n_good=len(good), n_bad=len(bad), can_mutate=owns_watch(w))
 
 
 def _form_to_watch(f):
@@ -506,30 +525,54 @@ def new_watch():
                 flash(f"Imported {res['added']} reference photo(s)" + (f" and retail ${res['retail']:,.0f}" if res.get("retail") else ""))
             except search.SearchError as e:
                 flash(f"Product link: {e}")
-        start_scan(db.get_watch(wid))
+        if global_limited("scan"):
+            flash("Watch saved. The free server is at its scan limit for this hour; the background poller will scan it shortly.")
+        else:
+            start_scan(db.get_watch(wid))
         return redirect(url_for("watch", wid=wid))
     pre = {k: request.args[k] for k in ("name", "niche", "query", "must_include", "retail", "product_url", "grailed_paths",
                                         "poshmark_brand", "yahoojp_query", "ref_token") if request.args.get(k)}
     return render_template("edit.html", w={**blank, **pre}, fees=scoring.FEES, new=True)
 
 
+def _simple_from_sources(src):
+    if isinstance(src, str):
+        try:
+            src = json.loads(src)
+        except ValueError:
+            src = {}
+    src = src if isinstance(src, dict) else {}
+    grailed = src.get("grailed") or {}
+    return {"grailed_paths": ", ".join(grailed.get("paths") or []),
+            "poshmark_brand": (src.get("poshmark") or {}).get("brand") or "",
+            "yahoojp_query": (src.get("yahoojp") or {}).get("query") or ""}
+
+
 @app.route("/watch/<int:wid>/edit", methods=["GET", "POST"])
-@admin
 def edit_watch(wid):
     w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if request.method == "POST":
         d = _form_to_watch(request.form)
-        if d["sources"] is None:
-            flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
-            return render_template("edit.html", w=_form_view(w, request.form, d), fees=scoring.FEES, new=False)
+        if is_admin() and request.form.get("sources"):
+            if d["sources"] is None:
+                flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
+                return render_template("edit.html", w=_form_view(w, request.form, d), fees=scoring.FEES, new=False)
+        else:
+            built = _sources_from_simple(request.form)
+            d["sources"] = built or w.get("sources") or {}
         db.save_watch(d, wid)
         return redirect(url_for("watch", wid=wid))
-    return render_template("edit.html", w=w, fees=scoring.FEES, new=False)
+    view = w if is_admin() else {**w, **_simple_from_sources(w.get("sources"))}
+    return render_template("edit.html", w=view, fees=scoring.FEES, new=False)
 
 
 @app.post("/watch/<int:wid>/delete")
-@admin
 def delete(wid):
+    w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     db.delete_watch(wid)
     return redirect(url_for("index"))
 
@@ -537,10 +580,14 @@ def delete(wid):
 @app.post("/watch/<int:wid>/scan")
 def scan_now(wid):
     w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if w.get("last_scan") and time.time() - w["last_scan"] < 300 and not is_admin():
         flash("This watch was scanned in the last 5 minutes; results below are fresh.")
     elif limited("scan"):
         flash("Scan limit reached (4 per hour). The background poller keeps every watch fresh anyway.")
+    elif global_limited("scan"):
+        flash("The free server is at its scan limit for this hour. The background poller keeps every watch fresh anyway.")
     elif not start_scan(w):
         flash("Already scanning.")
     else:
@@ -550,7 +597,9 @@ def scan_now(wid):
 
 @app.post("/watch/<int:wid>/refs")
 def add_refs(wid):
-    db.get_watch(wid) or abort(404)
+    w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if limited("ref"):
         flash("Reference limit reached for today.")
         return redirect(url_for("watch", wid=wid))
@@ -573,10 +622,13 @@ def add_refs(wid):
 
 
 @app.post("/ref/<int:rid>/delete")
-@admin
 def delete_ref(rid):
     with db.conn() as c:
         r = c.execute("SELECT watch_id FROM refs WHERE id=?", (rid,)).fetchone() or abort(404)
+    w = db.get_watch(r["watch_id"]) or abort(404)
+    if not owns_watch(w):
+        abort(403)
+    with db.conn() as c:
         c.execute("DELETE FROM refs WHERE id=?", (rid,))
     return redirect(url_for("watch", wid=r["watch_id"]))
 
@@ -603,6 +655,8 @@ def visual_search():
         if limited("search") or (live and limited("live_search")):
             v["err"] = ("Live marketplace search is limited to 12 per hour; try 'Indexed only' or come back later."
                         if live else "Search limit reached for this hour. Please try again later.")
+        elif live and global_limited("live_search"):
+            v["err"] = "Live marketplace search is busy on the free server; try 'Indexed only' or come back later."
         else:
             memory.search_started()   # background scan holds off photo analysis meanwhile
             try:
@@ -667,6 +721,8 @@ def api_search():
     live = str(request.values.get("live") or j.get("live") or "") in ("1", "true", "yes")
     if live and limited("live_search"):
         return jsonify({"error": "live search rate limited (12/hour)"}), 429
+    if live and global_limited("live_search"):
+        return jsonify({"error": "live search is busy on the free server; try indexed search or come back later"}), 429
     memory.search_started()
     try:
         return _api_search(j, live)
@@ -746,6 +802,11 @@ def settings():
             if v == "__clear__":
                 db.set_setting(k, "")
             elif v:
+                try:
+                    alerts.check_webhook(v, discord=(k == "discord_webhook"))
+                except Exception:
+                    flash("That webhook URL is not allowed. Use an https Discord webhook, or any public https URL for the generic webhook.")
+                    return redirect(url_for("settings"))
                 db.set_setting(k, v)
         if request.form.get("test"):
             fake = {"id": "test", "title": "Deal Sniper test alert", "price": 100, "platform": "Test",
@@ -868,9 +929,14 @@ app.jinja_env.globals["ebay_on"] = ebay_enabled
 
 
 def _ebay_endpoint():
-    """The exact URL registered on eBay's Marketplace Account Deletion page (EBAY_DELETION_ENDPOINT), else this
-    request's own URL as https (Render terminates TLS in front of gunicorn)."""
-    return (os.environ.get("EBAY_DELETION_ENDPOINT") or re.sub(r"^http://", "https://", request.base_url)).strip()
+    """The exact URL registered on eBay's Marketplace Account Deletion page.
+    Production requires EBAY_DELETION_ENDPOINT so the challenge hash does not depend on Host."""
+    fixed = (os.environ.get("EBAY_DELETION_ENDPOINT") or "").strip()
+    if fixed:
+        return fixed
+    if _PROD:
+        abort(404)
+    return re.sub(r"^http://", "https://", request.base_url).strip()
 
 
 @app.route("/ebay/account-deletion", methods=["GET", "POST"])
@@ -912,9 +978,8 @@ def engine():
     return render_template("engine.html", counts={r["verdict"]: r["n"] for r in counts})
 
 
-@app.route("/healthz")
-def healthz():
-    """Liveness + a few numbers for the 512 MB free instance (no secrets)."""
+def _health_detail():
+    """Liveness plus RAM and scan numbers for the 512 MB free instance (no secrets)."""
     rss = peak = None
     try:
         for line in open("/proc/self/status"):
@@ -930,13 +995,20 @@ def healthz():
         dbok = True
     except Exception:
         n, dbok = None, False
-    return jsonify({"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
-                    "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
-                    "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
-                    "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
-                    "translate": translate.stats(),
-                    "ebay": {"keys": ebay_enabled(), "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}}), \
-        (200 if dbok else 503)
+    return {"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
+            "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
+            "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
+            "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
+            "translate": translate.stats(),
+            "ebay": {"keys": ebay_enabled(), "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}}
+
+
+@app.route("/healthz")
+def healthz():
+    """Public liveness is only {ok}. Admin sees the RAM payload used after deploys."""
+    detail = _health_detail()
+    body = detail if is_admin() else {"ok": detail["ok"]}
+    return jsonify(body), (200 if detail["ok"] else 503)
 
 
 def _inline_poller():
