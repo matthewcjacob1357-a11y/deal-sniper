@@ -1,1 +1,1 @@
-{% extends "base.html" %}{% block body %}<form method="post" class="card" style="max-width:360px"><label>Admin password</label><input type="password" name="pw" autofocus><p><button class="btn">Log in</button></p></form>{% endblock %}
+{% extends "base.html" %}{% block body %}<form method="post" class="card" style="max-width:360px">{% include "_csrf.html" %}<label>Admin password</label><input type="password" name="pw" autofocus><p><button class="btn">Log in</button></p></form>{% endblock %}

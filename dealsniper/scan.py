@@ -41,7 +41,7 @@ def fetch_all(watch):
         except Blocked as e:
             status[name] = f"blocked: {e}"
         except Exception as e:
-            status[name] = f"error: {type(e).__name__}: {str(e)[:80]}"
+            status[name] = f"error: {type(e).__name__}"
     return dedupe(got), status
 
 

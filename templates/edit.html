@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<form method="post" class="card"><b style="font-size:18px">{{ 'New' if new else 'Edit' }} watch</b>
+<form method="post" class="card">{% include "_csrf.html" %}<b style="font-size:18px">{{ 'New' if new else 'Edit' }} watch</b>
 {% if new %}<p class="mut">Public watches are limited to 3 per visitor per day. Paste an official product link to import reference photos and the retail price automatically.</p>{% endif %}
 <div class="grid"><div><label>Name</label><input name="name" value="{{ w.name or '' }}" required placeholder="Rick Owens Ramones"></div>
 <div><label>Category</label><select name="niche">{% for n in ['footwear','outerwear','tops','bottoms','bags & accessories','other'] %}<option {{ 'selected' if w.niche==n }}>{{ n }}</option>{% endfor %}</select></div>

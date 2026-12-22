@@ -2,17 +2,36 @@
 feed (/feed.json) that a phone shortcut, ntfy, or a routine can poll. Webhook
 URLs are secrets: they live in the settings table / env and are never shown in
 full in the UI or logs."""
-import json, os, time, urllib.request
+import json, os, time, urllib.error, urllib.parse, urllib.request
 
 from . import db
+from .fetch import _NoRedirect, _REDIRECTS, require_public_url
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def _post(url, payload):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Content-Type": "application/json",
-                                          "User-Agent": "DealSniper/0.1"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return r.status
+    """POST JSON to a public http(s) webhook. Redirect hops are re-checked; private IPs are refused."""
+    body = json.dumps(payload).encode()
+    current = url
+    for _ in range(6):
+        require_public_url(current)
+        req = urllib.request.Request(current, data=body, method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "User-Agent": "DealSniper/0.1"})
+        try:
+            with _OPENER.open(req, timeout=15) as r:
+                status = getattr(r, "status", None) or r.getcode()
+                if status in _REDIRECTS and r.headers.get("Location"):
+                    current = urllib.parse.urljoin(current, r.headers["Location"])
+                    continue
+                return status
+        except urllib.error.HTTPError as e:
+            if e.code in _REDIRECTS and e.headers.get("Location"):
+                current = urllib.parse.urljoin(current, e.headers["Location"])
+                continue
+            raise
+    raise ValueError("too many redirects")
 
 
 def mask(url):

@@ -3,6 +3,8 @@ minimum gap, short in-memory cache. Sites that refuse (401/403/429) raise Blocke
 we never retry around a block."""
 import gzip, http.client, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 
+from .product_import import Unsafe, check_url
+
 UA = os.environ.get(
     "DS_USER_AGENT",
     "DealSniper/0.1 (+https://github.com/matthewcjacob1357-a11y/deal-sniper; personal resale research)")
@@ -17,6 +19,28 @@ _lock = threading.Lock()
 
 class Blocked(Exception):
     """Source refused the request or robots.txt disallows it."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+_REDIRECTS = {301, 302, 303, 307, 308}
+
+
+def require_public_url(url):
+    """Raise Blocked unless url is http(s) on a public address."""
+    try:
+        check_url(url)
+    except Unsafe as e:
+        raise Blocked(str(e)) from e
+
+
+def _open(req, timeout=25):
+    """GET/POST with redirects disabled so each hop can be re-checked."""
+    return _OPENER.open(req, timeout=timeout)
 
 
 class Robots:
@@ -91,10 +115,10 @@ def robots_ok(url):
     with _lock:
         hit = _robots.get(base)
     if hit is None or time.time() - hit[1] > 86400:
+        robots_url = base + "/robots.txt"
         try:
-            req = urllib.request.Request(base + "/robots.txt", headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                rp = Robots(r.read(500_000).decode("utf-8", "ignore"))
+            body = _read_checked(robots_url, {"User-Agent": UA}, 15, 500_000)
+            rp = Robots(body.decode("utf-8", "ignore"))
         except urllib.error.HTTPError as e:
             rp = Robots(disallow_all=True) if e.code in (401, 403) else Robots(allow_all=True)
         except Exception:
@@ -116,6 +140,34 @@ def _gunzip(body, max_bytes=None):
     return out
 
 
+def _read_checked(url, headers, timeout, max_bytes):
+    """GET url, re-validating every redirect hop. Returns response bytes."""
+    current = url
+    for _ in range(6):
+        require_public_url(current)
+        req = urllib.request.Request(current, headers=headers)
+        try:
+            with _open(req, timeout=timeout) as r:
+                status = getattr(r, "status", None) or r.getcode()
+                if status in _REDIRECTS and r.headers.get("Location"):
+                    current = urllib.parse.urljoin(current, r.headers["Location"])
+                    continue
+                body = r.read(max_bytes + 1) if max_bytes else r.read()
+                if max_bytes and len(body) > max_bytes:
+                    raise ValueError("response too large")
+                if r.headers.get("Content-Encoding") == "gzip":
+                    body = _gunzip(body, max_bytes)
+                return body
+        except urllib.error.HTTPError as e:
+            if e.code in _REDIRECTS and e.headers.get("Location"):
+                current = urllib.parse.urljoin(current, e.headers["Location"])
+                continue
+            if e.code in (401, 403, 429):
+                raise Blocked(f"HTTP {e.code}")
+            raise
+    raise Blocked("too many redirects")
+
+
 def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max_bytes=None, lane=0):
     """lane > 0 gives a request its own polite queue on the host (used only for image CDNs,
     so a live search keeps at most 2 thumbnail requests in flight per CDN)."""
@@ -124,6 +176,7 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max
         c = _cache.get(url)
     if c and now - c[0] < ttl:
         return c[1]
+    require_public_url(url)
     if check_robots and not robots_ok(url):
         raise Blocked("robots.txt disallows " + urllib.parse.urlsplit(url).path)
     host = urllib.parse.urlsplit(url).netloc + (f"#{lane}" if lane else "")
@@ -138,21 +191,12 @@ def get(url, headers=None, check_robots=True, ttl=TTL, timeout=25, gap=None, max
         try:
             for attempt in (1, 2):  # one retry for a dropped connection, never for a refusal
                 try:
-                    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
-                        body = r.read(max_bytes + 1) if max_bytes else r.read()
-                        if max_bytes and len(body) > max_bytes:
-                            raise ValueError("response too large")
-                        if r.headers.get("Content-Encoding") == "gzip":
-                            body = _gunzip(body, max_bytes)
+                    body = _read_checked(url, h, timeout, max_bytes)
                     break
                 except (http.client.IncompleteRead, EOFError):
                     if attempt == 2:
                         raise
                     time.sleep(MIN_GAP)
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 429):
-                raise Blocked(f"HTTP {e.code}")
-            raise
         finally:
             _host_last[host] = time.time()
     if ttl <= 0:

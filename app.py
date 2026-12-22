@@ -8,27 +8,47 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, auctions, authenticity, db, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
+
+_PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
+if _PROD and not (os.environ.get("DS_SECRET_KEY") and os.environ.get("DS_IP_SALT")):
+    raise RuntimeError("DS_SECRET_KEY and DS_IP_SALT must be set when running on Render or with DATABASE_URL")
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("DS_SECRET_KEY") or secrets.token_hex(16)
 app.config["MAX_CONTENT_LENGTH"] = 7 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = _PROD
 ADMIN_PW = os.environ.get("DS_ADMIN_PASSWORD", "")
 SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
-          "ref": (12, 86400)}
+          "ref": (12, 86400), "login": (8, 3600)}
 BOOT = time.time()
 db.init()
 seeds.seed(db)
 _running = set()
 SCAN_LOCK = threading.Lock()  # one scan at a time (CPU/RAM on the free tier)
+_CSRF_EXEMPT = {"/ebay/account-deletion"}
+_SAFE_NEXT = re.compile(r"^/[^/\\]")
+COOKIE_SECURE = app.config["SESSION_COOKIE_SECURE"]
+CSP = ("default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline'; "
+       "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; "
+       "base-uri 'self'; object-src 'none'")
+
+
+def client_ip():
+    """Visitor IP for rate limits. Cloudflare's connecting IP is trusted; raw X-Forwarded-For is not."""
+    cf = (request.headers.get("CF-Connecting-IP") or "").strip()
+    if cf:
+        return cf.split(",")[0].strip()
+    return (request.remote_addr or "").strip()
 
 
 def ip_hash():
-    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
-    return hashlib.sha256((SALT + ip).encode()).hexdigest()[:24]
+    return hashlib.sha256((SALT + client_ip()).encode()).hexdigest()[:24]
 
 
 def limited(kind):
@@ -36,6 +56,67 @@ def limited(kind):
         return False
     n, win = LIMITS[kind]
     return not db.rate_ok(ip_hash(), kind, n, win)
+
+
+def safe_next(nxt, fallback=None):
+    """Same-origin relative path only. Rejects //, backslashes, and absolute URLs."""
+    fallback = fallback or url_for("index")
+    nxt = (nxt or "").strip()
+    if not nxt.startswith("/") or nxt.startswith("//") or "\\" in nxt or "://" in nxt or "\n" in nxt or "\r" in nxt:
+        return fallback
+    if not _SAFE_NEXT.match(nxt) and nxt != "/":
+        return fallback
+    return nxt
+
+
+def csrf_token():
+    tok = session.get("_csrf")
+    if not tok:
+        tok = secrets.token_urlsafe(32)
+        session["_csrf"] = tok
+    return tok
+
+
+def _csrf_ok():
+    sent = (request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or "").strip()
+    expect = session.get("_csrf") or ""
+    return bool(sent and expect and secrets.compare_digest(sent, expect))
+
+
+def safe_http_url(u):
+    """Listing href/src: only http(s) URLs are emitted."""
+    if not isinstance(u, str):
+        return ""
+    u = u.strip()
+    if u.lower().startswith(("http://", "https://")) and "\\" not in u and "\n" not in u and "\r" not in u:
+        return u
+    return ""
+
+
+@app.before_request
+def _csrf_protect():
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    if request.path in _CSRF_EXEMPT:
+        return None
+    csrf_token()
+    if not _csrf_ok():
+        abort(400)
+    return None
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["Content-Security-Policy"] = CSP
+    proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    cfv = request.headers.get("CF-Visitor") or ""
+    if request.is_secure or proto == "https" or '"https"' in cfv:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return resp
 
 
 def is_admin():
@@ -94,6 +175,11 @@ def dtitle(r):
 @app.template_filter("translated")
 def translated(r):
     return translate_pref() and translate.is_translated(r)
+
+
+@app.template_filter("httpurl")
+def httpurl(u):
+    return safe_http_url(u)
 
 
 @app.template_filter("hires")
@@ -156,15 +242,15 @@ def ctx():
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
-            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config()}
+            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config(), "csrf_token": csrf_token()}
 
 
 @app.template_filter("ldata")
 def ldata(r):
     """JSON for a listing's data-l attribute (what the Saved list and the photo zoom read)."""
     p = r.get("price")
-    d = {"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
-         "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
+    d = {"url": safe_http_url(r.get("url")), "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
+         "image": safe_http_url(hires(r.get("image"))), "platform": r.get("platform") or "",
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
     if r.get("size_eq"):
         d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
@@ -249,14 +335,18 @@ def start_scan(w):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        if ADMIN_PW and secrets.compare_digest(request.form.get("pw", ""), ADMIN_PW):
+        if limited("login"):
+            flash("Too many login attempts. Try again later.")
+            return render_template("login.html")
+        pw = request.form.get("pw", "")
+        if ADMIN_PW and isinstance(pw, str) and secrets.compare_digest(pw, ADMIN_PW):
             session["admin"] = True
-            return redirect(request.args.get("next") or url_for("index"))
+            return redirect(safe_next(request.args.get("next")))
         flash("Wrong password")
     return render_template("login.html")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.pop("admin", None)
     return redirect(url_for("index"))
@@ -619,11 +709,16 @@ def _api_search(j, live):
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
             "gender", "size", "size_eq", "ship", "auction")
+    results = []
+    for r in res:
+        d = {k_: r.get(k_) for k_ in keep}
+        d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
+        results.append(d)
     return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
                     "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
-                    "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
+                    "live": info, "results": results})
 
 
 @app.route("/settings", methods=["GET", "POST"])
@@ -637,9 +732,9 @@ def settings():
         resp = redirect(url_for("settings"))
         if "auto_translate" in request.form:   # hidden 0 + checkbox 1: the last value wins; absent = leave unchanged
             resp.set_cookie("ds_translate", "1" if request.form.getlist("auto_translate")[-1] == "1" else "0",
-                            max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
-        resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
-        resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+                            max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
+        resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
+        resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
         return resp
     if request.method == "POST" and not is_admin():
         if not ADMIN_PW:
@@ -703,9 +798,14 @@ def feed():
     rows = _json_titles(rows)
     keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "size_eq", "gender", "url", "image", "location",
             "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons", "auction")
+    deals = []
+    for r in rows:
+        d = {k: r.get(k) for k in keep}
+        d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
+        deals.append(d)
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "ship_country": country,
-                    "deals": [{k: r.get(k) for k in keep} for r in rows]})
+                    "deals": deals})
 
 
 @app.route("/shipping", methods=["GET", "POST"])
@@ -714,9 +814,8 @@ def shipping_page():
     if request.method == "POST":
         c = shipping.norm_country(request.form.get("country"))
         flash(f"Delivery country set to {shipping.COUNTRIES[c][0]}. Shipping estimates and net flip profit now use it.")
-        resp = redirect(request.form.get("next") if (request.form.get("next") or "").startswith("/") and not
-                        (request.form.get("next") or "").startswith("//") else url_for("shipping_page"))
-        resp.set_cookie("ds_country", c, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+        resp = redirect(safe_next(request.form.get("next"), url_for("shipping_page")))
+        resp.set_cookie("ds_country", c, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
         return resp
     c = country_pref()
     samples = []
@@ -778,8 +877,7 @@ def _ebay_endpoint():
 def ebay_account_deletion():
     """eBay Marketplace Account Deletion webhook (required before eBay enables a Production keyset).
     GET ?challenge_code= -> {"challengeResponse": sha256(code + verification token + endpoint)}.
-    POST notification -> forget that eBay user: blank the seller name on every stored eBay listing and photo.
-    Only a seller name is ever stored, so blanking it is the whole deletion (and harmless if a POST is spoofed)."""
+    POST notification -> verify X-EBAY-SIGNATURE, then blank the seller name on stored eBay listings and photos."""
     token = os.environ.get("EBAY_VERIFICATION_TOKEN", "").strip()
     if not token:
         abort(404)
@@ -791,6 +889,11 @@ def ebay_account_deletion():
         return jsonify(challengeResponse=digest)
     if (request.content_length or 0) > 64 * 1024:
         abort(413)
+    raw = request.get_data(cache=True) or b""
+    try:
+        ebay_notify.verify(raw, request.headers.get("X-EBAY-SIGNATURE"))
+    except ebay_notify.BadSignature:
+        abort(412)
     j = request.get_json(silent=True) or {}
     data = (j.get("notification") or {}).get("data") or {}
     names = [str(data.get(k)).strip() for k in ("username", "userId") if data.get(k)]

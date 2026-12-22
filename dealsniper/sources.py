@@ -46,9 +46,14 @@ def parse_grailed(html):
     return out
 
 
+_GRAILED_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/_-]{0,80}$")
+
+
 def grailed_url(path):
     """'rick-owens/footwear' -> designer page; 'categories/outerwear' -> category page."""
-    path = path.strip("/")
+    path = (path or "").strip("/")
+    if not _GRAILED_PATH.match(path):
+        raise Blocked("invalid Grailed path")
     return "https://www.grailed.com/" + (path if path.startswith("categories/") else "designers/" + path)
 
 

@@ -240,9 +240,12 @@ def test_webhook_deletion_blanks_that_seller(client, monkeypatch):
     note = {"metadata": {"topic": "MARKETPLACE_ACCOUNT_DELETION", "schemaVersion": "1.0", "deprecated": False},
             "notification": {"notificationId": "n1", "eventDate": "2026-12-12T00:00:00Z", "publishAttemptCount": 1,
                              "data": {"username": "gone_user", "userId": "ma8vp1jySJC", "eiasToken": "nY+sHZ2PrBmdj6wVnY+sEZ2PrA2dj6w"}}}
+    monkeypatch.setattr("app.ebay_notify.verify", lambda raw, sig: True)
     r = c.post("/ebay/account-deletion", json=note)
     assert r.status_code == 204
     with db.conn() as cx:
         got = {x["id"]: x["seller"] for x in cx.execute("SELECT id, seller FROM listings WHERE id IN ('ebay-1','ebay-2','g-1')")}
     assert got == {"ebay-1": "", "ebay-2": "other", "g-1": "gone_user"}
-    assert c.post("/ebay/account-deletion", data="not json").status_code == 204   # always acknowledged
+    assert c.post("/ebay/account-deletion", data="not json").status_code == 204   # signed but unreadable: still acknowledged
+    monkeypatch.setattr("app.ebay_notify.verify", lambda raw, sig: (_ for _ in ()).throw(__import__("dealsniper.ebay_notify", fromlist=["BadSignature"]).BadSignature("no")))
+    assert c.post("/ebay/account-deletion", json=note).status_code == 412
