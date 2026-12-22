@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block title %}Shipping · Deal Sniper{% endblock %}{% block body %}
-<form method="post" class="card"><b style="font-size:18px">Delivery country</b>
+<form method="post" class="card">{% include "_csrf.html" %}<b style="font-size:18px">Delivery country</b>
 <p class="mut">Where you'd have items shipped. Every listing (deal feed, watches, image search, saved, /feed.json, /api/search) then shows an estimate of shipping, proxy fees, duty and VAT to your door, and the net flip profit and score use it. Remembered on this device, no login needed.</p>
 <label for="ship-country">Ship to</label>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="ship-country" name="country">{% for code, name in options %}<option value="{{ code }}"{{ ' selected' if code == country }}>{{ name }}</option>{% endfor %}</select>

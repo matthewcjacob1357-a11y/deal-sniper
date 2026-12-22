@@ -51,7 +51,7 @@ function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().s
 /* shipping + import estimate to this device's delivery country (same predictor as the feed) */
 var shipSeq=0;
 function ship(list){if(!list.length)return;var seq=++shipSeq;
- fetch('{{ url_for("api_ship_quote") }}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:list.map(function(l){return {platform:l.platform,title:l.title,en:l.en,price:l.price}})})})
+ fetch('{{ url_for("api_ship_quote") }}',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':(document.querySelector('meta[name=csrf-token]')||{}).content||''},body:JSON.stringify({items:list.map(function(l){return {platform:l.platform,title:l.title,en:l.en,price:l.price}})})})
  .then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||seq!==shipSeq)return;
   j.quotes.forEach(function(q,i){var s;if(q&&q.total){s=el('span','landed shipest',' + '+money(q.total)+' ');s.appendChild(el('small',null,'landed → '+j.country));s.title=q.note}
    else if(!q&&j.country!=='US'){s=el('span','landed mut',' ');s.appendChild(el('small',null,'+ intl shipping (ships from US)'));s.title="US marketplace: the seller's own international shipping is not estimated"}else return;

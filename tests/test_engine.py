@@ -241,7 +241,9 @@ def test_public_flask_search_and_refs(tmpdb, monkeypatch):
     img = jpeg(sneaker())
     r = c.post("/search", data={"photo": (io.BytesIO(img), "q.jpg")}, content_type="multipart/form-data")
     assert r.status_code == 200 and b"Matching mode" in r.data
-    wid = tmpdb.save_watch({"name": "GAT", "sources": {}, "resell_platform": "grailed"})
+    with appmod.app.test_request_context("/", environ_base={"REMOTE_ADDR": "127.0.0.1"}):
+        owner = appmod.ip_hash()
+    wid = tmpdb.save_watch({"name": "GAT", "sources": {}, "resell_platform": "grailed", "created_by": owner})
     r = c.post(f"/watch/{wid}/refs", data={"photo": (io.BytesIO(img), "r.jpg")}, content_type="multipart/form-data")
     assert r.status_code == 302
     with tmpdb.conn() as cc:
