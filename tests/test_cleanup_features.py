@@ -143,7 +143,7 @@ def test_search_page_client_side_filter_bar_and_data(search_app):
     c = search_app
     h = c.post_search(q="stone", min_price="100").get_data(as_text=True)
     for needle in ('id="c-q"', 'id="c-min"', 'id="c-max"', 'data-qsearch', 'id="rchips"', "function chips()", "function drawChips()",
-                   "Clear all", "terms.every", "Showing '+n+' of '", "r._q||(r._q=qtext(r))"):
+                   "Clear all", "QM.matches(r._q", "window.QM=", "Showing '+n+' of '", "r._q||(r._q=qtext(r))"):
         assert needle in h, needle
     assert 'id="c-q" type="search" value="stone"' in h and 'id="c-min" type="number" min="0" step="any" inputmode="decimal" value="100"' in h
     assert 'name="min_price"' in h and 'name="max_price"' in h and 'name="q"' in h        # server form

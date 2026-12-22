@@ -51,19 +51,32 @@ def search_value(row, key):
         return auctions.ends_value(row)
     if key == "platform":
         return (row.get("platform") or "").strip().lower() or None
+    if key == "sim" and row.get("best") is not None:      # typed search: match tier, then lowest delivered price
+        return _num(row["best"])
     return _num(row.get({"sim": "sim", "price": "price", "auth_score": "auth_score"}.get(key, key)))
 
 
 def sort_search(rows, key, direction):
     """Stable sort of image-search results; rows with a missing value (e.g. live results not yet
     assessed have no authenticity score) always go last. Ties keep best-match order."""
-    rows = sorted(rows, key=lambda r: -(_num(r.get("sim")) or 0))
+    rows = sorted(rows, key=lambda r: -(search_value(r, "sim") or 0))
     if key not in SEARCH_COLUMNS:
         return rows
     present = [r for r in rows if search_value(r, key) is not None]
     missing = [r for r in rows if search_value(r, key) is None]
     present.sort(key=lambda r: search_value(r, key), reverse=(direction == "desc"))
     return present + missing
+
+
+def door_price(row):
+    """Price plus the estimated shipping, fees and duty of an import (row['ship'], see shipping.py): what the site shows."""
+    p = _num(row.get("price"))
+    return None if p is None else p + (_num((row.get("ship") or {}).get("total")) or 0)
+
+
+def cheapest_match(rows):
+    """Default order of a text search: good matches (row['tier']) before loose ones, lowest delivered price first in each."""
+    return sorted(rows, key=lambda r: (-(r.get("tier") or 0), door_price(r) is None, door_price(r) or 0))
 
 
 def _num(v):
