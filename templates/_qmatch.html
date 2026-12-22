@@ -1,0 +1,58 @@
+<script>
+/* Same matcher as dealsniper/query.py, for the filters that run in the browser (/search results, /saved). Word lists come
+   from query.js_config(). tests/test_query.py runs both on the same cases: change them together. */
+window.QM=(function(C){
+var CJK=/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/,cache={},pc={};
+function has(a,x){return a.indexOf(x)>-1}
+function fold(c){if(/^[\x00-\x7f]$/.test(c))return c;var d=c.normalize('NFKD').charAt(0);return /^[\x00-\x7f]$/.test(d)?d:c}
+function norm(s){s=Array.from(String(s||'').normalize('NFKC').toLowerCase()).map(fold).join('').replace(/['’‘`´]/g,'');return s.replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
+function sing(w){if(/(?:ss|sh|ch|x)es$/.test(w))return w.slice(0,-2);return w.length>=4&&/[^s]s$/.test(w)?w.slice(0,-1):w}
+function key(t){var a=norm(t).split(' '),w=a.filter(function(x){return !has(C.stop,x)});if(!w.length)w=a;w[w.length-1]=sing(w[w.length-1]);return w.join(' ')}
+function syn(k){return Object.prototype.hasOwnProperty.call(C.syn,k)?C.syn[k]:null}
+function solid(s){return s.replace(/ /g,'')}
+function items(q){var rx=/(-?)"([^"]*)"|(\S+)/g,out=[],alt=false,m;q=String(q||'').replace(/[“”„″]/g,'"').replace(/\|/g,' OR ');
+ while((m=rx.exec(q))){if(m[3]==='OR'){alt=out.length>0;continue}
+  var ex=m[2]!==undefined,neg=ex?!!m[1]:(has('-−',m[0].charAt(0))&&m[0].length>1),t=norm(ex?m[2]:m[0]);
+  if(t)out.push({neg:neg,exact:ex,text:t,raw:m[0],alt:alt&&!neg});alt=false}
+ var p=out.filter(function(i){return i.exact||i.neg||!has(C.stop,i.text)});return p.length?p:out}
+function unit(ts,ex){var t=ts.join(' ');if(ex)return{exact:true,own:[solid(t)],syn:[],words:[]};
+ return{exact:false,own:(has(C.whole,t)?['men','mens']:[t,sing(t)]).map(solid),syn:(syn(key(t))||[]).map(solid),words:ts.length>1?ts.map(function(x){return unit([x])}):[]}}
+function parse(q){if(pc.q===q)return pc.v;var it=items(q),cl=[],neg=[],i=0;
+ while(i<it.length){var a=it[i],n=1;
+  if(!a.exact&&!a.neg)for(var k=Math.min(C.max,it.length-i);k>1;k--){var run=it.slice(i,i+k);
+   if(!run.some(function(r,j){return r.exact||r.neg||(r.alt&&j>0)})&&syn(key(run.map(function(r){return r.text}).join(' ')))){n=k;break}}
+  var u=unit(it.slice(i,i+n).map(function(r){return r.text}),a.exact);
+  if(a.neg)neg.push(u);else if(a.alt&&cl.length)cl[cl.length-1].push(u);else cl.push([u]);i+=n}
+ pc={q:q,v:{cl:cl,neg:neg}};return pc.v}
+function text(s){if(cache[s])return cache[s];var n=norm(s),so=CJK.test(n)?solid(n):'',ma=so;C.mask.forEach(function(m){ma=ma.split(m).join(' ')});
+ return(cache[s]={t:n?n.split(' '):[],s:so,m:ma})}
+function dig(c){return c>='0'&&c<='9'}
+function word(c,x,whole,inside){if(CJK.test(c))return has(C.mask.some(function(m){return has(c,m)})?x.s:x.m,c)?1:0;
+ whole=whole||has(C.whole,c);var best=0,i,j,k;
+ for(i=0;i<x.t.length;i++){if(x.t[i].charAt(0)!==c.charAt(0))continue;j=x.t[i];k=i+1;
+  while(j.length<c.length&&k<x.t.length&&c.indexOf(j)===0)j+=x.t[k++];
+  if(j===c||j===c+'s')return 1;
+  if(!whole&&j.indexOf(c)===0&&!(dig(c.slice(-1))&&dig(j.charAt(c.length))))best=0.8}
+ if(best||whole||!inside)return best;
+ if(/^\d+$/.test(c))return c.length>1&&x.t.some(function(t){return new RegExp('(^|\\D)'+c+'(\\D|$)').test(t)})?0.5:0;
+ return c.length>=4&&x.t.some(function(t){return has(t,c)})?0.5:0}
+function hit(u,x,inside){return u.own.some(function(c){return word(c,x,u.exact,inside)})||u.syn.some(function(c){return word(c,x,true)})||
+ (u.words.length>0&&u.words.every(function(w){return hit(w,x,inside)}))}
+function matches(s,q){var p=parse(q||''),x=text(s);
+ return p.cl.every(function(c){return c.some(function(u){return hit(u,x,true)})})&&!p.neg.some(function(u){return hit(u,x,false)})}
+function dist(a,b,lim){if(Math.abs(a.length-b.length)>lim)return lim+1;var p2=null,p=[],i,j,c,v;for(j=0;j<=b.length;j++)p.push(j);
+ for(i=1;i<=a.length;i++){c=[i];for(j=1;j<=b.length;j++){v=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]?1:0));
+   if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])v=Math.min(v,p2[j-2]+1);c.push(v)}
+  if(Math.min.apply(null,c)>lim)return lim+1;p2=p;p=c}
+ return Math.min(p[b.length],lim+1)}
+function correct(q,texts){var todo=items(q).filter(function(i){return !i.exact&&!i.neg&&/^[a-z]{4,}$/.test(i.text)&&!C.vocab.some(function(v){return v.indexOf(sing(i.text))===0})});
+ if(!todo.length)return null;var xs=texts.map(text),seen={},fixed={},any=false;
+ xs.forEach(function(x){x.t.forEach(function(w){if(/^[a-z]{4,}$/.test(w))seen[w]=1})});
+ todo.forEach(function(it){var w=it.text,u=unit([w]),lim=w.length>=8?2:1,best=null;if(xs.some(function(x){return hit(u,x,true)}))return;
+  Object.keys(seen).concat(C.vocab).forEach(function(v){if(v[0]!==w[0]&&!(v[0]===w[1]&&v[1]===w[0]))return;var d=dist(w,v,lim);if(d>lim)return;
+   var r=[d,seen[v]?0:1,v];if(!best||r[0]<best[0]||(r[0]===best[0]&&(r[1]<best[1]||(r[1]===best[1]&&r[2]<best[2]))))best=r});
+  if(best){fixed[it.raw]=best[2];any=true}});
+ return any?q.replace(/[^\s|]+/g,function(m){return Object.prototype.hasOwnProperty.call(fixed,m)?fixed[m]:m}):null}
+return{matches:matches,correct:correct}
+})({{ query_js|tojson }});
+</script>

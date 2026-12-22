@@ -205,6 +205,10 @@ def posh_slugify(name):
     return re.sub(r"\s+", "_", (name or "").strip())
 
 
+# BRANDS aliases that name one model or line of the brand: they route to the brand but stay in the search words
+MODEL_ALIASES = frozenset(("samba", "gazelle", "superstar", "chuck taylor", "jordan", "air force", "dunk", "air max", "geobasket",
+                           "ramones", "drkshdw", "xt-6", "xt6", "nuptse", "y-3", "y3", "homme plisse", "pleats please", "rrl", "mm6",
+                           "essentials"))
 _ALIAS = sorted(((norm(a), b) for b, v in BRANDS.items() for a in [b] + v[0]), key=lambda x: -len(x[0]))
 
 
