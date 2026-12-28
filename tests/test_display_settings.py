@@ -62,7 +62,7 @@ def test_feed_gallery_cards_sortbar_and_filters(client):
     assert len(links) == 7   # six columns + Ending soon
     assert any("sort=price" in l and "dir=desc" in l and "gender=mens" in l for l in links)
     # same rows in gallery and table
-    cards = re.findall(r'<a class="tt" href="[^"]*" target="_blank" rel="noopener">([^<]+)</a>', h)
+    cards = re.findall(r'<a class="tt" href="[^"]*"(?: target="_blank" rel="noopener")?>([^<]+)</a>', h)   # scored cards open the deal page
     table_titles = re.findall(r'<td><a href="[^"]*" target="_blank" rel="noopener">([^<]+)</a><br>', h) or re.findall(r'<td[^>]*><a href="[^"]*" target="_blank" rel="noopener">([^<]+)</a><br>', h)
     assert cards and set(cards) == set(table_titles)
     assert "Showing <b>" in h and "No listings match" not in h      # result count + chips (see test_cleanup_features)

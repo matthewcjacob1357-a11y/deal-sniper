@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<form method="post" class="card">{% include "_csrf.html" %}<b style="font-size:18px">{{ 'New' if new else 'Edit' }} watch</b>
+<form method="post" class="card" style="max-width:1100px">{% include "_csrf.html" %}<h1 class="h1">{{ 'New' if new else 'Edit' }} watch</h1>
 {% if new %}<p class="mut">Public watches are limited to 3 per visitor per day. Paste an official product link to import reference photos and the retail price automatically.</p>{% endif %}
 <div class="grid"><div><label>Name</label><input name="name" value="{{ w.name or '' }}" required placeholder="Rick Owens Ramones"></div>
 <div><label>Category</label><select name="niche">{% for n in ['footwear','outerwear','tops','bottoms','bags & accessories','other'] %}<option {{ 'selected' if w.niche==n }}>{{ n }}</option>{% endfor %}</select></div>
@@ -18,8 +18,8 @@
 <div><label>Import shipping $ override <span class="mut">(blank = auto estimate)</span></label><input name="import_ship" value="{{ w.import_ship if w.import_ship else '' }}" placeholder="auto"></div>
 <div><label>Import duty %</label><input name="import_duty" value="{{ ((w.import_duty if w.import_duty is not none else 0.15)*100)|round|int }}"></div>
 <div><label>Check every (minutes, ≥15)</label><input name="interval_min" value="{{ w.interval_min or 30 }}"></div>
-<div><label><input type="checkbox" name="enabled" style="width:auto" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
-{% if new or not is_admin %}<b style="display:block;margin-top:12px">Sources</b><div class="grid">
+<div style="align-self:end;padding-bottom:8px"><label class="check"><input type="checkbox" name="enabled" {{ 'checked' if w.enabled }}> Enabled</label></div></div>
+{% if new or not is_admin %}<hr class="divider"><h2 class="h2" style="margin-top:14px">Sources</h2><div class="grid">
 <div><label>Grailed designer path(s), comma</label><input name="grailed_paths" value="{{ w.grailed_paths or '' }}" placeholder="rick-owens/footwear"></div>
 <div><label>Poshmark brand</label><input name="poshmark_brand" value="{{ w.poshmark_brand or '' }}" placeholder="Rick_Owens"></div>
 <div><label>Yahoo! Auctions Japan keywords</label><input name="yahoojp_query" value="{{ w.yahoojp_query or '' }}" placeholder="リックオウエンス ラモーンズ"></div></div>

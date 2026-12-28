@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}Watches · Deal Sniper{% endblock %}{% block body %}
+<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Watches</h1><p class="sub">Each watch scans every marketplace for one item and keeps its own market price.</p></div>
+<div class="actions"><a class="btn" href="{{ url_for('new_watch') }}">+ New watch</a></div></div></section>
+<div class="wlist">{% for w in ws %}<a class="wrow card" href="{{ url_for('watch', wid=w.id) }}"><span class="dot{{ ' on' if w.enabled }}" title="{{ 'Active' if w.enabled else 'Paused' }}"></span>
+<span class="wn"><b>{{ w.name }}</b><span class="mut">{{ w.niche or '' }}{% if not w.enabled %} · paused{% endif %}</span></span>
+<span class="wc"><b>{{ counts.get(w.id, 0) }}</b><span class="mut">leads</span></span>
+<span class="wt mut">{% if w.id in running %}scanning…{% else %}{{ w.last_scan|ago }}{% endif %}</span><span class="arrow" aria-hidden="true">→</span></a>
+{% else %}<div class="card empty">No watches yet. <a href="{{ url_for('new_watch') }}">Add the first one</a>.</div>{% endfor %}</div>
+{% endblock %}
