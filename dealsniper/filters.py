@@ -116,7 +116,7 @@ def matches_terms(title, must_include):
 
 
 # Japanese "X風" / "X似" / "Xタイプ" = "X-style / looks like X" (not the real item)
-LOOKALIKE = re.compile(r"[\u30a0-\u30ffA-Za-z]{2,}\s?(?:風|似|っぽい|タイプ)(?![\u4e00-\u9fff])|オマージュ|homage")
+LOOKALIKE = re.compile(r"[\u30a0-\u30ffA-Za-z]{2,}\s?(?:(?:風|似)(?![合通呂景味顔])|(?:っぽい|タイプ)(?![\u4e00-\u9fff]))|オマージュ|homage")
 
 
 def classify(listing, watch):
