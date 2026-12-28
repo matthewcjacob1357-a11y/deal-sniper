@@ -131,7 +131,7 @@ function setPref(kind,v){var k=KEY[kind];d.setAttribute(k[1],v);document.cookie=
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-ds]');if(b){e.preventDefault();setPref(b.dataset.ds,b.dataset.v)}});
 document.addEventListener('change',function(e){var i=e.target;if(i.dataset&&i.dataset.dsr)setPref(i.dataset.dsr,i.value)});
 paint();
-/* Saved listings: localStorage 'ds_saved' = [{url,title,price,image,platform,size,gender,auc,savedAt}], newest first. No account, no server.
+/* Saved listings: localStorage 'ds_saved' = [{url,title,price,image,platform,size,gender,auc,ship,savedAt}], newest first. No account, no server.
    auc (live auctions only) = {ends_at (epoch s), bid, bids, low, high, buy_now}; price is then the estimated final price. */
 var SK='ds_saved',zm=document.getElementById('zm'),tt=document.getElementById('totop'),lastFocus=null;
 function load(){try{var a=JSON.parse(localStorage.getItem(SK)||'[]');return Array.isArray(a)?a.filter(function(x){return x&&typeof x.url==='string'&&x.url}):[]}catch(e){return []}}
@@ -143,7 +143,7 @@ function sync(){var a=load(),have={};a.forEach(function(x){have[x.url]=1});
  [].forEach.call(document.querySelectorAll('.saved-count'),function(e){e.textContent=a.length})}
 function put(a){try{localStorage.setItem(SK,JSON.stringify(a))}catch(e){}sync();document.dispatchEvent(new CustomEvent('ds:saved'))}
 function toggle(l){var a=load(),i=a.map(function(x){return x.url}).indexOf(l.url);
- if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,en:l.en||'',price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,auc:l.auc||null,savedAt:Date.now()});put(a.slice(0,500))}
+ if(i>-1)a.splice(i,1);else a.unshift({url:l.url,title:l.title,en:l.en||'',price:l.price,image:l.image,platform:l.platform,size:l.size,gender:l.gender,auc:l.auc||null,ship:(typeof l.ship==='number'?l.ship:null),savedAt:Date.now()});put(a.slice(0,500))}
 /* live auctions: "ends in 2h 5m" counts down in place ([data-ends] = epoch seconds) */
 function left(s){s=Math.max(0,Math.floor(s));var dd=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return dd?dd+'d '+h+'h':h?h+'h '+m+'m':Math.max(1,m)+'m'}
 function tick(){var now=Date.now()/1000;[].forEach.call(document.querySelectorAll('[data-ends]'),function(e){var s=+e.getAttribute('data-ends')-now;

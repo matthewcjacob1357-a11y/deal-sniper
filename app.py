@@ -278,6 +278,8 @@ def ldata(r):
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
     if r.get("size_eq"):
         d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
+    if shipping.origin_of(r) in shipping.SELLER_SHIPS and isinstance(r.get("shipping"), (int, float)):
+        d["ship"] = r["shipping"]   # eBay UK/EU seller's stated US shipping: Saved re-quotes landed cost with it
     a = r.get("auction")
     if isinstance(a, dict) and a.get("ends_at"):   # Saved shows time left + the bid behind the estimated price
         d["auc"] = {k: a.get(k) for k in ("ends_at", "bid", "bids", "low", "high", "buy_now")}
@@ -500,6 +502,7 @@ def _sources_from_simple(f):
             src["vsp"] = {"query": en, "brand": brx}
         if ebay_enabled():
             src["ebay"] = {"query": en, "brand": brx}
+            src["ebay_intl"] = {"query": en, "brand": brx}
     if src.get("yahoojp"):
         src["rakuma"] = {"query": src["yahoojp"]["query"], **({"brand": brx} if brx else {})}
     return src
@@ -959,12 +962,21 @@ def api_ship_quote():
         except (TypeError, ValueError):
             price = 0.0
         q = shipping.quote({"platform": str(it.get("platform") or "")[:40], "title": str(it.get("title") or "")[:300],
-                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": None}, country)
+                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": _num_or_none(it.get("ship"))},
+                           country)
         s = shipping.summary(q)
         if s:
             s["note"] = shipping.breakdown(q)
         out.append(s)
     return jsonify({"country": country, "country_name": shipping.COUNTRIES[country][0], "quotes": out})
+
+
+def _num_or_none(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if 0 <= f < 10000 else None
 
 
 @app.route("/saved")
@@ -1019,8 +1031,8 @@ def ebay_account_deletion():
     if names:
         ph = ",".join("?" * len(names))
         with db.conn() as c:
-            c.execute(f"UPDATE listings SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
-            c.execute(f"UPDATE photo_index SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE listings SET seller='' WHERE platform LIKE 'eBay%' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE photo_index SET seller='' WHERE platform LIKE 'eBay%' AND seller IN ({ph})", names)
     return "", 204
 
 
