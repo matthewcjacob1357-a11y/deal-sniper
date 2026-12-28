@@ -1,14 +1,14 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
-<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><b style="font-size:18px">♥ Saved listings</b><br>
-<span class="mut">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</span></div>
-<div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="f-q"><label for="sv-q">Filter saved <span class="mut">(press /)</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
-<div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:150px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
-<label style="margin:0 0 8px" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc" style="width:auto"> live auctions only</label>
-<button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
-<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
-<div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
+<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only (nothing is sent to the server).<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
+<section class="card toolbar"><div class="facets">
+<div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:190px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
+<label class="check" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc"> Live auctions</label>
+<button type="button" class="btn sec" id="sv-clear" style="margin-left:auto">Clear saved</button></div>
+<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></section>
+<div id="sv-empty" class="card empty sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
-<div class="card v-table" id="sv-tbl" style="padding:0 14px"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
+<div class="card v-table" id="sv-tbl"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
 {% include "_qmatch.html" %}<script>
 (function(){
 var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-rows');
@@ -29,17 +29,19 @@ function tp(l){if(window.DS.dt(l)===(l.title||''))return null;var p=el('span','p
 function link(l,c){var a=el('a',c,window.DS.dt(l)||l.url);if(window.DS.dt(l)!==(l.title||'')){a.title='Original: '+l.title}if(web(l.url)){a.href=l.url;a.target='_blank';a.rel='noopener'}return a}
 function acts(l){var w=el('span','acts');w.setAttribute('data-l',JSON.stringify(l));var b=el('button','sv','♥');b.type='button';b.setAttribute('aria-pressed','true');w.appendChild(b);
  if(web(l.image)){var z=el('button','zm','⤢');z.type='button';z.title='Zoom photo';z.setAttribute('aria-label','Zoom photo');w.appendChild(z)}return w}
-function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',window.DS.dt(l));
+function dl(l){return typeof l.deal==='string'&&l.deal.charAt(0)==='/'&&l.deal.charAt(1)!=='/'?l.deal:''}
+function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(dl(l)){ph.href=dl(l)}else if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',window.DS.dt(l));
  if(web(l.image)){var im=new Image();im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';ph.appendChild(im)}else ph.appendChild(el('span','noimg','No photo'));
  ph.appendChild(el('span','tl',l.platform||''));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
- var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);bd.appendChild(price('div',l));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
- var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';vb.appendChild(rm);bd.appendChild(vb);a.appendChild(bd);return a}
+ var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);var mo=el('div','money'),to=el('div','tot',(l.auc&&l.auc.ends_at?'~':'')+money(l.price));to.appendChild(el('small',null,'price'));mo.appendChild(to);
+ if(typeof l.profit==='number'){var pf=el('div','profit '+(l.profit>0?'up':'down'),(l.profit>0?'+':'')+money(l.profit));pf.appendChild(el('small',null,'profit when saved'));mo.appendChild(pf)}bd.appendChild(mo);bd.appendChild(price('div',l));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
+ var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';vb.appendChild(rm);if(dl(l)){var mr=el('a','more','Details →');mr.href=dl(l);vb.appendChild(mr)}bd.appendChild(vb);a.appendChild(bd);return a}
 function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('data-l',JSON.stringify(l));
  if(web(l.image)){var b=el('button','zm thb');b.type='button';b.title='Zoom photo';b.setAttribute('aria-label','Zoom photo');var im=new Image();im.className='th';im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';b.appendChild(im);lw.appendChild(b)}
  t0.appendChild(lw);tr.appendChild(t0);
- var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
- var tp_=el('td');tp_.appendChild(price(null,l));tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
- var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';t4.appendChild(rm);tr.appendChild(t4);return tr}
+ var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);if(dl(l)){var md=el('a','more','Details →');md.href=dl(l);t1.appendChild(document.createTextNode(' '));t1.appendChild(md)}t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
+ var tp_=el('td');tp_.appendChild(price(null,l));if(typeof l.profit==='number'){tp_.appendChild(document.createElement('br'));tp_.appendChild(el('span',l.profit>0?'good':'bad',(l.profit>0?'+':'')+money(l.profit)+' profit'))}tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
+ var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';t4.appendChild(rm);tr.appendChild(t4);return tr}
 function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){return (l.title||'')+' '+(l.en||'')+' '+(l.platform||'')},auc=$('sv-auc').checked,fix=q?QM.correct(q,all.map(hay)):null,list=all.filter(function(l){return (!auc||live(l))&&QM.matches(hay(l),fix||q)});
  if($('sv-sort').value==='ends')list=list.map(function(l,i){return[l,i]}).sort(function(a,b){var x=live(a[0])?secsLeft(a[0]):null,y=live(b[0])?secsLeft(b[0]):null;
   if(x===null&&y===null)return a[1]-b[1];if(x===null)return 1;if(y===null)return -1;return x-y||a[1]-b[1]}).map(function(p){return p[0]});
