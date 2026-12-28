@@ -23,7 +23,6 @@
 <p style="display:flex;gap:12px;align-items:center;margin:14px 0 0"><button class="btn" id="go">Search</button><span class="mut" id="wait" style="display:none">Searching marketplaces… this takes 10–20 seconds on the free server.</span></p></form>
 <script>document.getElementById('vs').addEventListener('submit',function(){document.getElementById('go').disabled=true;document.getElementById('wait').style.display='inline'})</script>
 {% if err %}<div class="flash">{{ err }}</div>{% endif %}
-{% with there = there_links(form.hint, plan=plan) %}{% if there %}<div class="card toolbar">{% include "_there.html" %}</div>{% endif %}{% endwith %}
 {% if results is not none %}<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">{% if qthumb %}<img src="{{ qthumb }}" style="width:110px;border-radius:8px;border:1px solid var(--line)" alt="query">{% endif %}
 <div style="flex:1;min-width:260px">
 {% if product %}<div><b>Product page:</b> {{ product.name or '—' }}{% if product.brand %} · {{ product.brand }}{% endif %}{% if product.price_usd %} · retail {{ product.price_usd|money }}{% endif %}</div>{% endif %}

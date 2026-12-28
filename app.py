@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, elsewhere, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -261,13 +261,8 @@ def ctx():
 
     def clear_all_href():
         return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
-    def there_links(text=None, plan=None, watch=None):
-        """'Search there too' links for typed words, a photo search's plan, or a watch (+ the words typed in its filter)."""
-        if plan:
-            return elsewhere.for_plan(plan)
-        return elsewhere.for_watch(watch, text) if watch else elsewhere.links(text)
     ds_view, ds_img = display_prefs()
-    return {"there_links": there_links, "chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
+    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
@@ -888,7 +883,7 @@ def _api_search(j, live):
         results.append(d)
     return jsonify({"mode": mode, "detected": tags, "q_corrected": fixed,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
-                    "count": len(res), "ship_country": country, "elsewhere": elsewhere.for_plan(plan),
+                    "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": results})
 
@@ -1003,14 +998,7 @@ def feed():
         deals.append(d)
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "q_corrected": facets.corrected(f), "ship_country": country,
-                    "elsewhere": elsewhere.for_watch(w, text) if w else elsewhere.links(text), "deals": deals})
-
-
-@app.route("/api/elsewhere")
-def api_elsewhere():
-    """'Search there too' links for ?q= (the Saved page filters in the browser and asks for these as you type)."""
-    there = elsewhere.links(request.args.get("q", "")[:80])
-    return jsonify({"links": there, "html": render_template("_there.html", there=there)})
+                    "deals": deals})
 
 
 @app.route("/shipping", methods=["GET", "POST"])
