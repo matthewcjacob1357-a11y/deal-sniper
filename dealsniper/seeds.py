@@ -150,6 +150,40 @@ EBAY_V5 = {
 }
 
 
+# v6: Kindal + TreFac Style take each starter watch's Yahoo! Auctions JP words; the English-language shops only join
+# watches for brands they actually carry, so the poller doesn't ask them for nothing.
+SHOPS_V6 = {
+    "Maison Margiela GAT (Replica sneakers)": ("margiela", "maison margiela sneakers", ("archivereloaded",)),
+    "Rick Owens Geobasket": ("rick", "rick owens geobasket", ("archivereloaded",)),
+    "Arc'teryx Alpha SV jacket": ("arc", "arcteryx jacket", ("marrkt",)),
+    "Rick Owens DRKSHDW Ramones": ("rick", "rick owens ramones", ("archivereloaded",)),
+    "Stone Island Shadow Project / Ghost": ("stone", "stone island jacket", ("marrkt",)),
+    "Bottega Veneta coats": ("bottega", "", ()),
+    "Prada America's Cup sneakers": ("prada", "", ()),
+    "Acne Studios leather jackets": ("acne", "", ()),
+    "Stüssy hoodies": ("stussy", "", ()),
+    "Maison Mihara Yasuhiro sneakers": ("mihara", "", ()),
+    "Carhartt WIP Detroit jacket": ("carhartt", "", ()),
+    "Yohji Yamamoto Pour Homme coats & jackets": ("yohji", "yohji yamamoto", ("archivereloaded",)),
+}
+
+
+def shop_sources(w):
+    """The v6 shop sources for a starter watch ({} for any other watch)."""
+    brand, en, shops = SHOPS_V6.get(w["name"], ("", "", ()))
+    if not brand:
+        return {}
+    out = {k: {"query": en, "brand": _B[brand]} for k in shops}
+    jp = ((w.get("sources") or {}).get("yahoojp") or {}).get("query")
+    if jp:
+        out.update({k: {"query": jp, "brand": _B[brand]} for k in ("kindal", "trefac")})
+    return out
+
+
+for _s in SEEDS:
+    _s["sources"] = {**shop_sources(_s), **_s["sources"]}
+
+
 def ebay_source(name):
     q = EBAY_V5.get(name)
     return {"query": q[0], "brand": _B[q[1]]} if q else None
@@ -209,6 +243,13 @@ def seed(db):
             if fix:
                 db.save_watch({"sources": fix[0], "must_include": fix[1]}, w["id"])
         db.set_setting("seeds_v4_jp_sources", "1")
+    if db.get_setting("seeds_v6_shops") != "1":
+        for w in db.get_watches():
+            src = dict(w.get("sources") or {})
+            new = {k: v for k, v in shop_sources(w).items() if k not in src}
+            if new:
+                db.save_watch({"sources": {**src, **new}}, w["id"])
+        db.set_setting("seeds_v6_shops", "1")
     add_ebay(db)
     add_ebay_intl(db)
     return added

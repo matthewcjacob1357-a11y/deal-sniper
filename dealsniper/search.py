@@ -17,7 +17,7 @@ import numpy as np
 
 from . import auctions, authenticity, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
 from .fetch import Blocked
-from .sources import SOURCES, ebay_enabled
+from .sources import SHOPIFY_SHOPS, SOURCES, ebay_enabled
 
 LIVE_MAX = 24            # thumbnails embedded per live search
 LIVE_PER_SOURCE = 14
@@ -200,6 +200,9 @@ def plan_live(tags=None, hint="", product=None):
         queries["rakuma"] = {"query": q_jp, **({"brand": brx} if brx else {})}
     if info and info.get("known"):
         queries["vsp"] = {"query": q_en, "brand": brx}
+        queries["trefac"] = {"query": q_jp, "brand": brx}
+        for k, s in SHOPIFY_SHOPS.items():
+            queries[k] = {"query": q_jp if s["lang"] == "jp" else q_en, "brand": brx}
     if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
         queries["ebay"] = {"query": q_en, "brand": brx}
         queries["ebay_intl"] = {"query": q_en, "brand": brx}
@@ -216,7 +219,8 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay", "ebay_intl": "ebay_intl"}
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay", "ebay_intl": "ebay_intl",
+           "trefac": "trefac", **{k: k for k in SHOPIFY_SHOPS}}
 
 
 def _run_source(name, params):
@@ -263,7 +267,7 @@ def select_lane(items, plan, quota, seen):
         lane.append(l)
     lane.sort(key=lambda l: -_kw_overlap(l["title"], words))   # stable: newest first within ties
     if plan.get("text"):      # typed search: this source's good matches, cheapest first
-        lane = sorting.cheapest_match([{**l, "tier": facets.match_tier(l, plan["text"])} for l in lane])
+        lane = sorting.cheapest_match([{**l, "tier": -1 if fake_worded(l) else facets.match_tier(l, plan["text"])} for l in lane])
     return lane[:quota]
 
 
@@ -275,12 +279,17 @@ def _feat(url):
     return images.features_for(url, gap=LIVE_IMG_GAP, timeout=8, lane=1 + (sum(map(ord, url)) % 2))
 
 
+def fake_worded(l):
+    """Replica wording, or the seller calls it '-style' / '-like' (ジオバスケット風): hidden unless fakes are asked for."""
+    return filters.is_fake(f"{l.get('title') or ''} {l.get('extra') or ''}") or bool(filters.LOOKALIKE.search(l.get("title") or ""))
+
+
 def _as_candidate(l, x):
-    fake = filters.is_fake(f"{l.get('title') or ''} {l.get('extra') or ''}")
+    fake = fake_worded(l)
     return {**l, "emb": x["emb"], "phash": x["phash"], "dhash": x["dhash"], "color": x["color"],
             "verdict": "Replica wording" if fake else "Live · not yet assessed", "auth_score": None,
             "reasons": [{"signal": "Wording", "label": "replica wording", "impact": -30,
-                         "detail": "Replica/fake wording in the title"}] if fake else [],
+                         "detail": "Replica or '-style' lookalike wording in the title"}] if fake else [],
             "live": True, "fake_words": fake, "cat": tagger.category_of(x.get("emb"))}
 
 
@@ -315,7 +324,9 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
     deadline = t0 + budget
     queries = plan.get("queries") or {}
     # the thumbnail budget (= RAM/latency) stays `limit` however many sources run
-    quota = max(3, min(LIVE_PER_SOURCE, limit // max(1, len(queries))))
+    # (the first sources get the remainder, so no slot is wasted)
+    share, extra = divmod(limit, max(1, len(queries)))
+    quota = {n: max(1, min(LIVE_PER_SOURCE, share + (i < extra))) for i, n in enumerate(queries)}
     src = {_pool.submit(run, n, p): n for n, p in queries.items()}
     imgs, status, seen, fetched = {}, {}, set(), 0
     try:
@@ -329,7 +340,7 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
                 status[n], items = f"blocked: {e}", []
             except Exception as e:
                 status[n], items = f"error: {type(e).__name__}", []
-            for l in select_lane(items, plan, quota, seen):
+            for l in select_lane(items, plan, quota[n], seen):
                 imgs[_pool.submit(feat, l["image"])] = l
     except FuturesTimeout:
         pass
@@ -374,7 +385,7 @@ def rank_live(qf, cands, plan, k=24, show_fakes=False):
 
 
 # ------------------------------------------------------------------ typed search (no photo)
-TEXT_LIVE_MAX = 112      # listings kept from a typed live search (no thumbnails are fetched, so more than LIVE_MAX)
+TEXT_LIVE_MAX = 182      # listings kept from a typed live search (no thumbnails are fetched, so more than LIVE_MAX)
 TEXT_K = 48              # results shown
 _NO_PHOTO = {"emb": None, "phash": None, "dhash": None, "color": None}
 

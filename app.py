@@ -9,7 +9,7 @@ from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
 from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, elsewhere, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
-from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
+from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
 if _PROD and not (os.environ.get("DS_SECRET_KEY") and os.environ.get("DS_IP_SALT")):
@@ -201,6 +201,9 @@ def httpurl(u):
     return safe_http_url(u)
 
 
+_SHOPIFY_CDN = ["ec.2ndstreetusa.com/cdn/shop/"] + [s["base"].split("//")[1] + "/cdn/shop/" for s in SHOPIFY_SHOPS.values()]
+
+
 @app.template_filter("hires")
 def hires(u):
     """Bigger variant of a listing photo for the gallery, only for CDNs where the larger size is verified to exist.
@@ -211,7 +214,9 @@ def hires(u):
         return re.sub(r"(img\.fril\.jp/img/\d+/)m/", r"\1l/", u)
     if "media.bunjang.co.kr/" in u:
         return u.replace("_w360.", "_w840.")
-    if "ec.2ndstreetusa.com/cdn/shop/" in u:
+    if "www.trefac.jp/image/item/" in u:
+        return u.replace("/w400/", "/w480/")
+    if any(h in u for h in _SHOPIFY_CDN):
         return u.replace("width=400", "width=800")
     if "auc-pctr.c.yimg.jp/" in u:
         return u.replace("w=300&h=300", "w=800&h=800")
@@ -563,6 +568,12 @@ def _sources_from_simple(f):
         src["bunjang"] = {"query": en}
         if info.get("known"):
             src["vsp"] = {"query": en, "brand": brx}
+            jp = (src.get("yahoojp") or {}).get("query")
+            if jp:
+                src["trefac"] = {"query": jp, "brand": brx}
+            for k, s in SHOPIFY_SHOPS.items():
+                if s["lang"] == "en" or jp:
+                    src[k] = {"query": jp if s["lang"] == "jp" else en, "brand": brx}
         if ebay_enabled():
             src["ebay"] = {"query": en, "brand": brx}
             src["ebay_intl"] = {"query": en, "brand": brx}
