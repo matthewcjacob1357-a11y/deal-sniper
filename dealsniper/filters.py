@@ -119,6 +119,49 @@ def matches_terms(title, must_include):
 LOOKALIKE = re.compile(r"[\u30a0-\u30ffA-Za-z]{2,}\s?(?:(?:風|似)(?![合通呂景味顔])|(?:っぽい|タイプ)(?![\u4e00-\u9fff]))|オマージュ|homage")
 
 
+# Mass-market makers whose sellers add a designer's name for search traffic ("adidas BW ARMY ... マルジェラ"),
+# with the designers each has really worked with.
+_MAKERS = {
+    "Adidas": (r"adidas|アディダス|아디다스", "Rick Owens|Raf Simons|Yohji Yamamoto|Gucci|Prada|Balenciaga|Moncler|Yeezy|Bape|Kith|Palace|"
+               "Essentials|Stella McCartney|Supreme|Junya Watanabe|Undercover"),
+    "Nike": (r"nike|ナイキ|나이키", "Off-White|Comme des Garçons|Sacai|Undercover|Supreme|Stüssy|Dior|Louis Vuitton|Essentials|Bape|Kith|"
+             "Junya Watanabe|Corteiz|Levi's|Stone Island|Yohji Yamamoto|Patagonia"),
+    "New Balance": (r"new balance|ニューバランス|뉴발란스", "Comme des Garçons|Junya Watanabe|Stone Island|Kith|Stüssy|Supreme|Our Legacy|"
+                    "Salomon|Bape|Issey Miyake|Levi's|Yohji Yamamoto"),
+    "Reebok": (r"reebok|リーボック|리복", "Maison Margiela|Vivienne Westwood|Bape|Kith|Gucci|Palace|Junya Watanabe|Adidas"),
+    "Converse": (r"converse|コンバース|컨버스", "Maison Margiela|Rick Owens|Comme des Garçons|Off-White|Stüssy|Essentials|Undercover|"
+                 "Kith|Golden Goose|Junya Watanabe|Number (N)ine"),
+    "Vans": (r"vans|バンズ|반스", "Supreme|Stüssy|Kith|Bape|Palace|Undercover|Comme des Garçons|Junya Watanabe|Raf Simons"),
+    "Puma": (r"puma|プーマ|푸마", "Alexander McQueen|Balenciaga|Jil Sander|Kith|Bape|Undercover|Palace"),
+    "Asics": (r"asics|アシックス|아식스", "Vivienne Westwood|Kith|Comme des Garçons|Issey Miyake|Bape"),
+    "Zara / Uniqlo": (r"zara|uniqlo|ユニクロ|유니클로", "Jil Sander|Lemaire|Undercover|Comme des Garçons"),
+    # army-surplus and reproduction German trainers (Margiela's "Replica" was copied from them)
+    "Army trainer": (r"bw sport|bundeswehr|reproduct\w*", ""),
+}
+_LATIN = r"(?<![a-z0-9])(?:%s)(?![a-z0-9])"
+_MAKERS = {k: (re.compile(_LATIN % rx, re.I), frozenset(c.split("|"))) for k, (rx, c) in _MAKERS.items()}
+_COLLAB = re.compile(r"(?<![a-z0-9])(?:by|collab\w*)(?![a-z0-9])|コラボ|콜라보|別注", re.I)
+_TIMES = re.compile(r"^\s*[x×✕](?![a-z])|(?<![a-z])[x×✕]\s*$", re.I)   # right next to a name: "Nike x Margiela", not "黒xガム"
+
+
+def borrowed_brand(title, brand, wanted=""):
+    """The other maker (or '') when a title names it first and `brand` only afterwards, e.g. an Adidas shoe tagged 'Margiela'.
+    Real collaborations, titles that say it is one, and searches that ask for that maker (`wanted`) are left alone."""
+    from . import taxonomy
+    if brand not in taxonomy.BRANDS:
+        return ""
+    t = taxonomy.norm(title)
+    names = [taxonomy.norm(brand), *map(taxonomy.norm, taxonomy.BRANDS[brand][0]), taxonomy.norm(taxonomy.BRANDS[brand][3])]
+    at = min((i for i in (t.find(n) for n in names if n) if i >= 0), default=-1)
+    if at < 0 or _COLLAB.search(t):
+        return ""
+    for maker, (rx, collabs) in _MAKERS.items():
+        m = rx.search(t)
+        if m and m.start() < at and not _TIMES.search(t[m.end():at]) and brand != maker and brand not in collabs and not rx.search(wanted or ""):
+            return maker
+    return ""
+
+
 def classify(listing, watch):
     """Return (ok, reason). reason is '' when ok. ok=False keeps it out of comps and alerts."""
     title = listing.get("title") or ""

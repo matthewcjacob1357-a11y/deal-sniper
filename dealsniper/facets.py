@@ -7,10 +7,10 @@
   (IT 48, JP 2, KR 95, KR women's 66, 9号) convert to letter sizes, so 'US 9' finds 'EU 42', '27cm' and '270'.
 * parse_args / apply: the `gender=`, `size=`, `strict=1`, `unk=1`, `q=`, `min_price=`, `max_price=`, `auction=1` query parameters used by
   `/`, `/feed.json`, `/watch/<id>`, `/search` and `/api/search`."""
-import re, time
+import functools, re, time
 from urllib.parse import urlparse
 
-from . import query
+from . import filters, query, taxonomy
 
 GENDERS = ("mens", "womens", "unisex")
 GENDER_LABELS = {"": "All", "mens": "Men's", "womens": "Women's", "unisex": "Unisex"}
@@ -545,8 +545,19 @@ def corrected(f):
 
 def match_tier(l, q):
     """How good a match the listing is (query.score tiers: 2 = the real thing, 1 = loose)."""
-    return query.score(q, " ".join(str(l.get(k) or "") for k in ("title", "title_en", "brand")),
+    tier = query.score(q, " ".join(str(l.get(k) or "") for k in ("title", "title_en", "brand")),
                        f"{l.get('seller') or ''} {l.get('platform') or ''}")[2]
+    return borrowed_tier(l, q, tier)
+
+
+@functools.lru_cache(256)
+def _brand_in(q):
+    return taxonomy.find_brand(q)
+
+
+def borrowed_tier(l, q, tier):
+    """Another maker's item with the searched brand added to its title ranks below every real match."""
+    return 0 if tier > 0 and filters.borrowed_brand(l.get("title"), _brand_in(q), q) else tier
 
 
 def price_ok(price, lo, hi):
