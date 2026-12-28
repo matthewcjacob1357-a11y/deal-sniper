@@ -159,7 +159,7 @@ DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
 FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction")
 PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("watches", "Watches"),
-              ("engine", "Authenticity Engine"), ("new_watch", "+ Watch"), ("sources", "Sources"))
+              ("engine", "Engine"), ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
 def display_prefs():
