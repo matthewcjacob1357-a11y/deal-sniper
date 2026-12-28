@@ -31,6 +31,10 @@ PLATFORM_TRUST.update({
     "VSP": 0.95,              # authenticated luxury consignment
     "Rakuma": 0.82,           # peer-to-peer flea market, no authentication; via a proxy
     "Bunjang": 0.8,           # peer-to-peer; Bunjang Global inspects some categories only
+    "Kindal": 0.95,           # Japanese designer resale chain, inspected in-house
+    "TreFac Style": 0.93,     # Japanese used-clothing chain, inspected in-house
+    "Marrkt": 0.93,           # UK consignment shop, inspected in-house
+    "Archive Reloaded": 0.9,  # single US archive seller
 })
 
 PLATFORM_TRUST.update({   # read from the owner's saved-search emails (dealsniper/email_alerts.py)

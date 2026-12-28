@@ -1,6 +1,6 @@
 # Deal Sniper — Project Guide for Claude
 
-Deal Sniper is a Flask web app that finds underpriced authentic designer resale clothing across 7 free marketplaces, with authenticity scoring, zero-shot CLIP visual search, and automatic English translation for Japanese/Korean listings.
+Deal Sniper is a Flask web app that finds underpriced authentic designer resale clothing across 11 free marketplaces, with authenticity scoring, zero-shot CLIP visual search, and automatic English translation for Japanese/Korean listings.
 
 - **Live URL:** https://deal-sniper-8yzt.onrender.com
 - **Repo:** https://github.com/matthewcjacob1357-a11y/deal-sniper (`master` branch)
@@ -26,9 +26,11 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 ## Architecture Overview
 - `app.py` — Flask routes, template rendering, display cookies (`ds_layout`, `ds_img_size`, `ds_translate`), `/healthz`, `/feed.json`, `/api/search`.
 - `poller.py` — Inline background poller (`DS_INLINE_POLLER=1`) that scans watches and runs non-blocking translation backfill.
-- `dealsniper/sources.py` — 7 active free scrapers:
+- `dealsniper/sources.py` — 11 active free scrapers:
   - Domestic US (used for market comps): **Grailed**, **Poshmark**, **2nd Street USA**
-  - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**
+  - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**, **Kindal (JP)**, **TreFac Style (JP)**, **Marrkt (UK)**
+  - **Archive Reloaded (US)** is domestic but kept out of US comps (retail prices).
+  - Kindal, Archive Reloaded and Marrkt share one connector: add a shop with an entry in `SHOPIFY_SHOPS` (+ `scoring.PLATFORM_TRUST`, and `shipping.ORIGIN` for an import). Tests: `tests/test_shops.py`.
   - **eBay** (official Browse API, US comp) is built and turns on when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are set; `/ebay/account-deletion` answers eBay's required account-deletion webhook (`EBAY_VERIFICATION_TOKEN`). The same keys power `ebay_intl` (eBay UK/DE/FR/IT, platforms "eBay UK" etc.: imports, USD-converted, landed cost = seller's stated US shipping + duty via `shipping.SELLER_SHIPS`, hourly cache + daily call cap). Setup steps in README "Turning on eBay". See `research/MARKETPLACES.md` for audited sites.
 - `dealsniper/db.py` — Dual SQLite/Postgres data layer (`listings`, `watches`, `translations`, safe boot migrations).
 - `dealsniper/authenticity.py` & `dealsniper/scoring.py` — Authenticity checks, red-flag scoring, comp pricing.
