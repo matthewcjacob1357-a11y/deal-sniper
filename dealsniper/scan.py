@@ -280,6 +280,7 @@ def search_deals(f, wid=None, limit=400, min_score=0):
 
 def match_ids(rows, f, limit):
     """{(watch_id, id)} of the `limit` best rows (good matches, then lowest price) for the search text in f."""
+    rows = [r for r in rows if facets.platform_ok(r.get("platform"), f.get("platform"))]
     texts = [facets.haystack(r) for r in rows]
     facets.fix_q(f, texts)
     hits = [r for r, t in zip(rows, texts) if facets.q_ok(t, f["q_used"])]
@@ -288,7 +289,7 @@ def match_ids(rows, f, limit):
     return {(r["watch_id"], r["id"]) for r in hits[:limit]}
 
 
-def top_deals(wid=None, limit=50, min_score=0, only=None):
+def top_deals(wid=None, limit=50, min_score=0, only=None, platform=None):
     """Best scored current deals. only = {(watch_id, id)} restricts it to those listings."""
     if only is not None and not only:
         return []
@@ -298,6 +299,9 @@ def top_deals(wid=None, limit=50, min_score=0, only=None):
     if wid:
         q += " AND l.watch_id=?"
         args.append(wid)
+    if platform:      # in SQL, so a store whose deals score low is not cut off by the limit
+        q += " AND LOWER(l.platform)=?"
+        args.append(platform.lower())
     if only is not None:
         ids = sorted({i for _, i in only})
         q += f" AND l.id IN ({','.join('?' * len(ids))})"

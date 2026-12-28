@@ -1,0 +1,2 @@
+{#- <option>s of the store filter; `sel` = the chosen platform. Shared by every listing surface. -#}
+<option value="">All stores</option>{% for group, stores in store_groups if stores %}<optgroup label="{{ group }}">{% for p, label in stores %}<option value="{{ p }}" {{ 'selected' if sel and p|lower == sel|lower }}>{{ label }}</option>{% endfor %}</optgroup>{% endfor %}

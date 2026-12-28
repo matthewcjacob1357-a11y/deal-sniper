@@ -513,12 +513,13 @@ def parse_args(args):
     return {"gender": g if g in GENDERS else "", "size": re.sub(r"\s+", " ", str(args.get("size") or "").strip())[:80],
             "strict": flag("strict"), "unk": flag("unk"),
             "q": re.sub(r"\s+", " ", str(args.get("q") or "").strip())[:MAX_Q],
-            "min_price": lo, "max_price": hi, "auction": flag("auction")}
+            "min_price": lo, "max_price": hi, "auction": flag("auction"),
+            "platform": re.sub(r"\s+", " ", str(args.get("platform") or "").replace("+", " ").strip())[:40]}
 
 
 def active(f):
     return bool(f.get("gender") or f.get("size") or f.get("q") or f.get("min_price") is not None
-                or f.get("max_price") is not None or f.get("auction"))
+                or f.get("max_price") is not None or f.get("auction") or f.get("platform"))
 
 
 def haystack(l):
@@ -567,7 +568,13 @@ def is_live_auction(l):
     return float(a["ends_at"]) > time.time()
 
 
+def platform_ok(platform, wanted):
+    return not wanted or (platform or "").lower() == wanted.lower()
+
+
 def row_ok(l, f):
+    if not platform_ok(l.get("platform"), f.get("platform")):
+        return False
     if f.get("auction") and not is_live_auction(l):
         return False
     if f.get("q") and not q_ok(haystack(l), f.get("q_used") or f["q"]):
@@ -625,6 +632,8 @@ def carry(f):
         p.append(("max_price", num(f["max_price"])))
     if f.get("auction"):
         p.append(("auction", "1"))
+    if f.get("platform"):
+        p.append(("platform", f["platform"]))
     return p
 
 

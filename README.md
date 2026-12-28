@@ -114,6 +114,7 @@ data. It never reads marketplace pages: see `research/EXTENSION_TERMS.md`.
 
 
 ## Gender / size filters and image-search sorting
+* `platform=<store>` (the **Store** menu, e.g. `Kindal`, `TreFac Style`) works on every listing surface too, and a live search with it asks only that store. The menu lists every scanned store, even one with no deals yet.
 * `gender=mens|womens|unisex` (empty = all) and `size=M, L | 42 | US 9` (comma-separated) work on `/`, `/feed.json`, `/watch/<id>` (both tabs), `/search` and `/api/search`. `strict=1` hides listings with no gender info, `unk=1` keeps listings that show no size.
 * Gender comes from explicit wording in the title (English, Japanese, Korean) > the platform's department/category (Grailed `department`, Poshmark department, 2nd Street product type) > URL path > women's-only garment words > Grailed default (mens). Men's/Women's include unisex (and unknown, unless `strict`).
 * Sizes: letters (XS-3XL, OS), EU/US/IT/JP/UK shoe + clothing sizes and waist sizes; a number counts only when it is a size field or marked as a size in a title (never `$42`, years, season codes). No guessed EU<->US conversions: `US 9` matches `US 9` or a bare `9`.
