@@ -185,3 +185,16 @@ def test_typed_search_filters_modes_and_api(typed):
     assert c.post("/api/search", json={"hint": ""}).status_code == 400
     h = c.get("/search?hint=prada+loafers").get_data(as_text=True)             # link from the feed: filled in, not run
     assert 'value="prada loafers"' in h and not c.asked
+
+
+@pytest.mark.parametrize("title,fake", [
+    ("Rick Owens　FGMM 　ジオバスケット風厚底スニーカー　opium", True), ("Rick Owens リックオウエンス風 ジオバスケット", True),
+    ("リックオウエンス ジオバスケット メガレース 風 スニーカー", True), ("Rick owensジオバスケット似 スニーカー", True),
+    ("リックオウエンス ジオバスケット スニーカー", False), ("マルジェラ コットン風合い シャツ", False), ("プラダ ニット 似合う", False)])
+def test_lookalikes_never_top_the_cheapest_list(title, fake):
+    """Real Yahoo JP / Rakuma titles seen first in the live results: 'X-style' items priced far below the real one."""
+    assert search.fake_worded(item(1, "Yahoo JP", title, 49)) is fake
+    cheap = [item(i, "Yahoo JP", title, 40 + i) for i in range(20)] + [item(99, "Yahoo JP", "リックオウエンス ジオバスケット", 300)]
+    lane = search.select_lane(cheap, search.plan_live({}, "rick owens geobasket") | {"text": "rick owens geobasket"}, 14, set())
+    if fake:
+        assert lane[0]["price"] == 300          # lookalikes don't use up the marketplace's slots either

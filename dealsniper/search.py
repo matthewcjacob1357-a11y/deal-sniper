@@ -263,7 +263,7 @@ def select_lane(items, plan, quota, seen):
         lane.append(l)
     lane.sort(key=lambda l: -_kw_overlap(l["title"], words))   # stable: newest first within ties
     if plan.get("text"):      # typed search: this source's good matches, cheapest first
-        lane = sorting.cheapest_match([{**l, "tier": facets.match_tier(l, plan["text"])} for l in lane])
+        lane = sorting.cheapest_match([{**l, "tier": -1 if fake_worded(l) else facets.match_tier(l, plan["text"])} for l in lane])
     return lane[:quota]
 
 
@@ -275,12 +275,17 @@ def _feat(url):
     return images.features_for(url, gap=LIVE_IMG_GAP, timeout=8, lane=1 + (sum(map(ord, url)) % 2))
 
 
+def fake_worded(l):
+    """Replica wording, or the seller calls it '-style' / '-like' (ジオバスケット風): hidden unless fakes are asked for."""
+    return filters.is_fake(f"{l.get('title') or ''} {l.get('extra') or ''}") or bool(filters.LOOKALIKE.search(l.get("title") or ""))
+
+
 def _as_candidate(l, x):
-    fake = filters.is_fake(f"{l.get('title') or ''} {l.get('extra') or ''}")
+    fake = fake_worded(l)
     return {**l, "emb": x["emb"], "phash": x["phash"], "dhash": x["dhash"], "color": x["color"],
             "verdict": "Replica wording" if fake else "Live · not yet assessed", "auth_score": None,
             "reasons": [{"signal": "Wording", "label": "replica wording", "impact": -30,
-                         "detail": "Replica/fake wording in the title"}] if fake else [],
+                         "detail": "Replica or '-style' lookalike wording in the title"}] if fake else [],
             "live": True, "fake_words": fake, "cat": tagger.category_of(x.get("emb"))}
 
 
