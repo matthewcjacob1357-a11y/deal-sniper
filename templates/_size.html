@@ -1,0 +1,1 @@
+{% if r.size %} · size {{ r.size }}{% if r.size_eq %} <span class="szeq" title="Converted size (approximate: brands vary by about half a size)">({{ r.size_eq }})</span>{% endif %}{% elif r.size_eq %} · <span class="szeq" title="Size found in the title, converted (approximate: brands vary by about half a size)">size {{ r.size_eq }}</span>{% endif %}

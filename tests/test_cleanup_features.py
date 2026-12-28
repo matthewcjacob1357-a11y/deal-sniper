@@ -66,7 +66,7 @@ def test_feed_json_q_and_price(client):
     assert feed(c, "q=poshmark&gender=womens") == {"Rick Owens Women's Ramones", "Rick Owens unisex hoodie"}
     assert len(feed(c, "q=")) == 7 and len(feed(c, "min_price=abc&max_price=")) == 7        # invalid -> ignored, no 500
     j = c.get("/feed.json?q=rick&min_price=10&max_price=nope").get_json()
-    assert j["filters"] == {"gender": None, "size": None, "q": "rick", "min_price": 10.0, "max_price": None}
+    assert j["filters"] == {"gender": None, "size": None, "q": "rick", "min_price": 10.0, "max_price": None, "auction": False}
 
 
 def test_index_chips_count_clear_all_and_parameter_preservation(client):
@@ -143,7 +143,7 @@ def test_search_page_client_side_filter_bar_and_data(search_app):
     c = search_app
     h = c.post_search(q="stone", min_price="100").get_data(as_text=True)
     for needle in ('id="c-q"', 'id="c-min"', 'id="c-max"', 'data-qsearch', 'id="rchips"', "function chips()", "function drawChips()",
-                   "Clear all", "terms.every", "Showing '+n+' of '", "r._q||(r._q=qtext(r))"):
+                   "Clear all", "QM.matches(r._q", "window.QM=", "Showing '+n+' of '", "r._q||(r._q=qtext(r))"):
         assert needle in h, needle
     assert 'id="c-q" type="search" value="stone"' in h and 'id="c-min" type="number" min="0" step="any" inputmode="decimal" value="100"' in h
     assert 'name="min_price"' in h and 'name="max_price"' in h and 'name="q"' in h        # server form
@@ -158,7 +158,7 @@ def test_api_search_q_price_and_bad_input(search_app):
     c = search_app
     post = lambda **d: c.post("/api/search", data={"image_url": "https://img/q.jpg", "hint": "Stone Island jacket", **d})
     j = post(live="1", q="jacket", min_price="200", max_price="450").get_json()
-    assert j["filters"] == {"gender": None, "size": None, "q": "jacket", "min_price": 200.0, "max_price": 450.0}
+    assert j["filters"] == {"gender": None, "size": None, "q": "jacket", "min_price": 200.0, "max_price": 450.0, "auction": False}
     assert {r["title"] for r in j["results"]} == {"Stone Island Men's jacket", "Stone Island Women's jacket", "Stone Island jacket"}
     assert all(200 <= r["price"] <= 450 for r in j["results"])
     ok = post(live="1", min_price="x", max_price="y", q="")
@@ -185,7 +185,7 @@ def test_save_and_zoom_controls_on_every_listing_view(client, search_app):
     h = get(c, "/")
     m = re.search(r'<span class="acts" data-l="([^"]*)"', h)
     data = json.loads(unescape(m.group(1)))
-    assert set(data) == {"url", "title", "price", "image", "platform", "size", "gender"} and data["url"].startswith("https://e.com/")
+    assert set(data) - {"size_eq"} == {"url", "title", "price", "image", "platform", "size", "gender"} and data["url"].startswith("https://e.com/")
     assert 'class="zm thb"' in h and 'class="zm"' in h            # photo-zoom on thumbnails and gallery cards
     s = c.post_search().get_data(as_text=True)
     assert s.count('class="sv"') == 6 and s.count('class="sv sv-s"') == 6

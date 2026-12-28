@@ -168,21 +168,32 @@ def test_fx_usd_env_cache_and_fallback(monkeypatch):
     assert sources.fx_usd("CAD") == 0.75          # cached for a day
 
 
-def test_landed_cost_profiles():
+def test_landed_cost_profiles(monkeypatch):
+    """landed_cost = the shipping predictor's total to a US door (proxy fees + intl shipping by weight + duty)."""
+    from dealsniper import shipping
+    monkeypatch.setenv("DS_JPY_USD", "0.0064")
+    monkeypatch.setenv("DS_KRW_USD", "0.0007")
     w = {"import_duty": 0.15}
     assert scoring.landed_cost({"price": 200}, w) == 0.0
-    assert scoring.landed_cost({"price": 200, "import": True}, w) == pytest.approx(5 + 7 + 35 + 30)          # JP default
-    assert scoring.landed_cost({"price": 200, "import": True, "landed": "jp"}, {**w, "import_ship": 20}) == pytest.approx(5 + 7 + 20 + 30)
-    assert scoring.landed_cost({"price": 200, "import": True, "landed": "kr"}, w) == pytest.approx(30 + 30)
-    assert scoring.landed_cost({"price": 200, "import": True, "landed": "ca"}, {**w, "import_duty": 0.1}) == pytest.approx(25 + 20)
+    jp = {"price": 200, "import": True, "landed": "jp", "platform": "Yahoo JP", "title": "hoodie", "shipping": 5.0}
+    assert scoring.landed_cost(jp, w) == pytest.approx(shipping.quote(jp, "US", w)["total"])
+    # watch.import_ship overrides only the international leg (fee + duty stay)
+    q = shipping.quote(jp, "US", {**w, "import_ship": 20})
+    assert q["intl"] == 20 and q["override"] and scoring.landed_cost(jp, {**w, "import_ship": 20}) == pytest.approx(500 * 0.0064 + 20 + 30)
+    kr = {"price": 200, "import": True, "landed": "kr", "platform": "Bunjang", "title": "hoodie", "shipping": None}
+    assert scoring.landed_cost(kr, w) == pytest.approx(shipping.quote(kr, "US", w)["total"]) and shipping.quote(kr, "US", w)["duty"] == 30
+    ca = {"price": 200, "import": True, "landed": "ca", "platform": "VSP", "title": "tee"}
+    assert scoring.landed_cost(ca, {**w, "import_duty": 0.1}) == pytest.approx(25 + 20)
 
 
 def test_score_includes_landed_cost_for_each_import_kind():
+    from dealsniper import shipping
     base = scoring.baseline([500] * 12, 1.0)
     w = {"resell_platform": "grailed", "ship_out": 15, "import_duty": 0.15, "import_ship": 35}
     dom = scoring.score({"price": 250, "shipping": 0, "platform": "2nd Street USA", "condition": "Used"}, base, w)
     kr = scoring.score({"price": 250, "shipping": None, "platform": "Bunjang", "condition": "Used", "import": True, "landed": "kr"}, base, w)
-    assert dom["import_cost"] == 0 and kr["import_cost"] == pytest.approx(30 + 37.5)
+    assert dom["import_cost"] == 0 and kr["import_cost"] == pytest.approx(35 + 37.5 + 9000 * shipping._fx("KRW"))   # intl override + 15% duty + KRW 4k domestic + 5k forwarding
+    assert kr["ship"]["country"] == "US" and kr["ship"]["intl"] == 35 and dom["ship"] is None
     assert kr["net_profit"] < dom["net_profit"] and kr["confidence"] < dom["confidence"]   # landed cost + lower trust
 
 

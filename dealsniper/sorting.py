@@ -1,6 +1,8 @@
 """Column sorting for the deal tables (feed, watch pages, feed.json)."""
 from urllib.parse import urlencode
 
+from . import auctions
+
 # key -> (header label, default direction on first click)
 COLUMNS = {
     "price": ("Price", "asc"),
@@ -9,6 +11,7 @@ COLUMNS = {
     "net": ("Net flip", "desc"),
     "authenticity": ("Authenticity", "desc"),
     "score": ("Score", "desc"),
+    "ends": ("Ending soon", "asc"),   # live auctions by time left; everything else (and ended auctions) last
 }
 
 
@@ -18,16 +21,17 @@ SEARCH_COLUMNS = {
     "price": ("Price", "asc"),
     "auth_score": ("Authenticity", "desc"),
     "platform": ("Marketplace", "asc"),
+    "ends": ("Ending soon", "asc"),
 }
 SEARCH_ALIASES = {"match": "sim", "similarity": "sim", "authenticity": "auth_score", "auth": "auth_score",
-                  "marketplace": "platform"}
+                  "marketplace": "platform", "ending": "ends", "ending_soon": "ends", "time_left": "ends"}
+ALIASES = {"ending": "ends", "ending_soon": "ends", "time_left": "ends"}
 
 
 def parse(args, columns=COLUMNS):
     """Return (key, dir) from query args; (None, None) when no/unknown sort is requested."""
     key = (args.get("sort") or "").strip().lower()
-    if columns is SEARCH_COLUMNS:
-        key = SEARCH_ALIASES.get(key, key)
+    key = (SEARCH_ALIASES if columns is SEARCH_COLUMNS else ALIASES).get(key, key)
     if key not in columns:
         return None, None
     d = (args.get("dir") or "").strip().lower()
@@ -43,21 +47,36 @@ def parse_search(args):
 
 
 def search_value(row, key):
+    if key == "ends":
+        return auctions.ends_value(row)
     if key == "platform":
         return (row.get("platform") or "").strip().lower() or None
+    if key == "sim" and row.get("best") is not None:      # typed search: match tier, then lowest delivered price
+        return _num(row["best"])
     return _num(row.get({"sim": "sim", "price": "price", "auth_score": "auth_score"}.get(key, key)))
 
 
 def sort_search(rows, key, direction):
     """Stable sort of image-search results; rows with a missing value (e.g. live results not yet
     assessed have no authenticity score) always go last. Ties keep best-match order."""
-    rows = sorted(rows, key=lambda r: -(_num(r.get("sim")) or 0))
+    rows = sorted(rows, key=lambda r: -(search_value(r, "sim") or 0))
     if key not in SEARCH_COLUMNS:
         return rows
     present = [r for r in rows if search_value(r, key) is not None]
     missing = [r for r in rows if search_value(r, key) is None]
     present.sort(key=lambda r: search_value(r, key), reverse=(direction == "desc"))
     return present + missing
+
+
+def door_price(row):
+    """Price plus the estimated shipping, fees and duty of an import (row['ship'], see shipping.py): what the site shows."""
+    p = _num(row.get("price"))
+    return None if p is None else p + (_num((row.get("ship") or {}).get("total")) or 0)
+
+
+def cheapest_match(rows):
+    """Default order of a text search: good matches (row['tier']) before loose ones, lowest delivered price first in each."""
+    return sorted(rows, key=lambda r: (-(r.get("tier") or 0), door_price(r) is None, door_price(r) or 0))
 
 
 def _num(v):
@@ -84,6 +103,8 @@ def value(row, key):
         return _num(row.get("auth_score"))
     if key == "score":
         return _num(row.get("score"))
+    if key == "ends":
+        return auctions.ends_value(row)
     return None
 
 

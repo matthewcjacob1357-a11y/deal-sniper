@@ -262,11 +262,13 @@ def test_fetch_page_cache_is_bounded(monkeypatch):
     monkeypatch.setattr(fetch, "CACHE_MAX_BYTES", 1_000_000)
     monkeypatch.setattr(fetch, "robots_ok", lambda u: True)
     class R:
-        def __init__(self, b): self.b, self.headers = b, {}
+        def __init__(self, b): self.b, self.headers, self.status = b, {}, 200
         def read(self, n=None): return self.b
+        def getcode(self): return 200
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    monkeypatch.setattr(fetch.urllib.request, "urlopen", lambda req, timeout=None: R(b"y" * 100_000))
+    monkeypatch.setattr(fetch, "_open", lambda req, timeout=None: R(b"y" * 100_000))
+    monkeypatch.setattr(fetch, "require_public_url", lambda u: None)
     for i in range(40):
         fetch.get(f"https://example.com/p{i}", gap=0)
     total = sum(len(v[1]) for v in fetch._cache.values())

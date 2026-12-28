@@ -1,0 +1,3 @@
+{#- Time left on a live auction; base.html ticks [data-ends] down every 30 s. -#}
+{%- set a = r.auction if r.auction is defined else none -%}
+{%- if a and a.ends_at -%}{% if a.ended %}<span class="aucleft bad">ended</span>{% else %}<span class="aucleft{{ ' soon' if (a.secs_left or 0) < 3*3600 }}" data-ends="{{ a.ends_at|int }}" title="Ends {{ a.ends_at|endtime }}">ends in {{ a.left }}</span>{% endif %}{%- endif -%}

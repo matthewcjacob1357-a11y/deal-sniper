@@ -148,7 +148,8 @@ def test_import_landed_cost():
     dom = scoring.score(L("a", "x", 400), base, {"resell_platform": "grailed"})
     imp = dict(L("b", "x", 400, platform="Yahoo JP")); imp["import"] = True
     m = scoring.score(imp, base, {"resell_platform": "grailed", "import_ship": 35, "import_duty": 0.15})
-    assert m["import_cost"] == pytest.approx(5 + 14 + 35 + 60)
+    from dealsniper import shipping
+    assert m["import_cost"] == pytest.approx(500 * shipping._fx("JPY") + 35 + 60)   # Buyee fee + intl override + duty
     assert m["net_profit"] == pytest.approx(dom["net_profit"] - m["import_cost"])
 
 

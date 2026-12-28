@@ -8,27 +8,49 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, authenticity, db, facets, scan, scoring, search, seeds, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
+
+_PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
+if _PROD and not (os.environ.get("DS_SECRET_KEY") and os.environ.get("DS_IP_SALT")):
+    raise RuntimeError("DS_SECRET_KEY and DS_IP_SALT must be set when running on Render or with DATABASE_URL")
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("DS_SECRET_KEY") or secrets.token_hex(16)
 app.config["MAX_CONTENT_LENGTH"] = 7 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = _PROD
 ADMIN_PW = os.environ.get("DS_ADMIN_PASSWORD", "")
 SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
-          "ref": (12, 86400)}
+          "ref": (12, 86400), "login": (8, 3600)}
+# Shared anonymous budget so many client IPs cannot stack CLIP work on the 512 MB box.
+GLOBAL_LIMITS = {"scan": (16, 3600), "live_search": (24, 3600)}
 BOOT = time.time()
 db.init()
 seeds.seed(db)
 _running = set()
 SCAN_LOCK = threading.Lock()  # one scan at a time (CPU/RAM on the free tier)
+_CSRF_EXEMPT = {"/ebay/account-deletion"}
+_SAFE_NEXT = re.compile(r"^/[^/\\]")
+COOKIE_SECURE = app.config["SESSION_COOKIE_SECURE"]
+CSP = ("default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline'; "
+       "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; "
+       "base-uri 'self'; object-src 'none'")
+
+
+def client_ip():
+    """Visitor IP for rate limits. Cloudflare's connecting IP is trusted; raw X-Forwarded-For is not."""
+    cf = (request.headers.get("CF-Connecting-IP") or "").strip()
+    if cf:
+        return cf.split(",")[0].strip()
+    return (request.remote_addr or "").strip()
 
 
 def ip_hash():
-    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
-    return hashlib.sha256((SALT + ip).encode()).hexdigest()[:24]
+    return hashlib.sha256((SALT + client_ip()).encode()).hexdigest()[:24]
 
 
 def limited(kind):
@@ -36,6 +58,84 @@ def limited(kind):
         return False
     n, win = LIMITS[kind]
     return not db.rate_ok(ip_hash(), kind, n, win)
+
+
+def global_limited(kind):
+    """Anonymous live-search and scan budget shared by every visitor. Admin is exempt."""
+    if is_admin():
+        return False
+    n, win = GLOBAL_LIMITS[kind]
+    return not db.rate_ok("global", "g_" + kind, n, win)
+
+
+def owns_watch(w):
+    """Admin, or the visitor whose created_by hash matches this watch."""
+    if is_admin():
+        return True
+    owner = (w or {}).get("created_by") or ""
+    mine = ip_hash()
+    return bool(owner) and len(owner) == len(mine) and secrets.compare_digest(owner, mine)
+
+
+def safe_next(nxt, fallback=None):
+    """Same-origin relative path only. Rejects //, backslashes, and absolute URLs."""
+    fallback = fallback or url_for("index")
+    nxt = (nxt or "").strip()
+    if not nxt.startswith("/") or nxt.startswith("//") or "\\" in nxt or "://" in nxt or "\n" in nxt or "\r" in nxt:
+        return fallback
+    if not _SAFE_NEXT.match(nxt) and nxt != "/":
+        return fallback
+    return nxt
+
+
+def csrf_token():
+    tok = session.get("_csrf")
+    if not tok:
+        tok = secrets.token_urlsafe(32)
+        session["_csrf"] = tok
+    return tok
+
+
+def _csrf_ok():
+    sent = (request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or "").strip()
+    expect = session.get("_csrf") or ""
+    return bool(sent and expect and secrets.compare_digest(sent, expect))
+
+
+def safe_http_url(u):
+    """Listing href/src: only http(s) URLs are emitted."""
+    if not isinstance(u, str):
+        return ""
+    u = u.strip()
+    if u.lower().startswith(("http://", "https://")) and "\\" not in u and "\n" not in u and "\r" not in u:
+        return u
+    return ""
+
+
+@app.before_request
+def _csrf_protect():
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    if request.path in _CSRF_EXEMPT:
+        return None
+    csrf_token()
+    if not _csrf_ok():
+        abort(400)
+    return None
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["Content-Security-Policy"] = CSP
+    proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    cfv = request.headers.get("CF-Visitor") or ""
+    if request.is_secure or proto == "https" or '"https"' in cfv:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return resp
 
 
 def is_admin():
@@ -57,8 +157,8 @@ VIEWS = ("gallery", "table")
 IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
-FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price")
-PAGE_LINKS = (("index", "Deal feed"), ("visual_search", "Visual search"), ("engine", "Authenticity Engine"),
+FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction")
+PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("engine", "Authenticity Engine"),
               ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
@@ -75,6 +175,16 @@ def translate_pref():
     return v not in ("0", "off", "false", "no")
 
 
+def country_pref():
+    """Delivery country for shipping estimates and the flip math: ?country= override > ds_country cookie > US."""
+    return shipping.norm_country(request.args.get("country") or request.cookies.get("ds_country"))
+
+
+@app.template_filter("shipnote")
+def shipnote(q):
+    return shipping.breakdown(q)
+
+
 @app.template_filter("dtitle")
 def dtitle(r):
     """Listing title to show: the English translation when auto-translate is on (and one exists), else the original."""
@@ -84,6 +194,11 @@ def dtitle(r):
 @app.template_filter("translated")
 def translated(r):
     return translate_pref() and translate.is_translated(r)
+
+
+@app.template_filter("httpurl")
+def httpurl(u):
+    return safe_http_url(u)
 
 
 @app.template_filter("hires")
@@ -135,27 +250,46 @@ def ctx():
             out.append({"label": facets.price_label(fc["min_price"], fc["max_price"]), "href": href(min_price=None, max_price=None)})
         if fc["q"]:
             out.append({"label": f"“{fc['q']}”", "href": href(q=None)})
+        if fc["auction"]:
+            out.append({"label": "Live auctions only", "href": href(auction=None)})
         return out
 
     def clear_all_href():
         return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
     ds_view, ds_img = display_prefs()
-    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
+    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
+            "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
-            "size_suggestions": facets.SIZE_SUGGESTIONS}
+            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config(), "query_js": query.js_config(), "sorted_by": sorting.parse(request.args)[0], "csrf_token": csrf_token()}
 
 
 @app.template_filter("ldata")
 def ldata(r):
     """JSON for a listing's data-l attribute (what the Saved list and the photo zoom read)."""
     p = r.get("price")
-    d = {"url": r.get("url") or "", "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
-         "image": hires(r.get("image")) or "", "platform": r.get("platform") or "",
+    d = {"url": safe_http_url(r.get("url")), "title": r.get("title") or "", "price": p if isinstance(p, (int, float)) else None,
+         "image": safe_http_url(hires(r.get("image"))), "platform": r.get("platform") or "",
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
+    if r.get("size_eq"):
+        d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
+    a = r.get("auction")
+    if isinstance(a, dict) and a.get("ends_at"):   # Saved shows time left + the bid behind the estimated price
+        d["auc"] = {k: a.get(k) for k in ("ends_at", "bid", "bids", "low", "high", "buy_now")}
     if translate.is_translated(r):
         d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
     return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+
+
+@app.template_filter("endtime")
+def endtime(ts):
+    """Auction end time in Japan time (where Yahoo! Auctions runs): 'Sat 13 Dec, 21:53 JST'."""
+    import datetime
+    try:
+        t = datetime.datetime.fromtimestamp(float(ts), datetime.timezone(datetime.timedelta(hours=9)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return t.strftime("%a %d %b, %H:%M JST")
 
 
 @app.template_filter("num")
@@ -220,14 +354,18 @@ def start_scan(w):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        if ADMIN_PW and secrets.compare_digest(request.form.get("pw", ""), ADMIN_PW):
+        if limited("login"):
+            flash("Too many login attempts. Try again later.")
+            return render_template("login.html")
+        pw = request.form.get("pw", "")
+        if ADMIN_PW and isinstance(pw, str) and secrets.compare_digest(pw, ADMIN_PW):
             session["admin"] = True
-            return redirect(request.args.get("next") or url_for("index"))
+            return redirect(safe_next(request.args.get("next")))
         flash("Wrong password")
     return render_template("login.html")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.pop("admin", None)
     return redirect(url_for("index"))
@@ -237,7 +375,7 @@ def logout():
 def index():
     niche = request.args.get("niche")
     fc = facets.parse_args(request.args)
-    deals = scan.top_deals(None, limit=400 if facets.active(fc) else 150)
+    deals = scan.search_deals(fc) if fc["q"] else scan.top_deals(None, limit=400 if facets.active(fc) else 150)
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
@@ -245,7 +383,12 @@ def index():
     platform = request.args.get("platform")
     if platform:
         deals = [d for d in deals if d["platform"] == platform]
-    deals = facets.apply(deals, fc)[:150]
+    deals = facets.apply(deals, fc)
+    if not fc["q"]:
+        deals = deals[:150]
+    shipping.localize(deals, country_pref(), watches)   # landed cost + flip math for the visitor's country
+    if fc["q"]:
+        deals = sorting.cheapest_match(deals)[:150]
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
@@ -254,8 +397,16 @@ def index():
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
         nf = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
     return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
-                           platforms=platforms, platform=platform, count=len(deals),
+                           platforms=platforms, platform=platform, count=len(deals), qfix=facets.corrected(fc),
                            running=_running, nq=q, nf=nf)
+
+
+@app.route("/ending-soon")
+def ending_soon():
+    """'Ending soon' view: the deal feed limited to live auctions (Yahoo! Auctions Japan), soonest first.
+    Any other current filters are kept."""
+    params = [(k, v) for k, v in request.args.items(multi=True) if k not in ("sort", "dir", "auction")]
+    return redirect(url_for("index") + "?" + urlencode(params + [("auction", "1"), ("sort", "ends"), ("dir", "asc")]))
 
 
 @app.route("/watch/<int:wid>")
@@ -267,19 +418,21 @@ def watch(wid):
                          (wid, (w.get("last_scan") or 0) - 3600)).fetchall()
         base = scoring.baseline(scoring.comp_pool(db.comp_rows(c, wid), w), w.get("ask_to_sale"))
         refs = c.execute("SELECT id, source, image_url FROM refs WHERE watch_id=? ORDER BY id", (wid,)).fetchall()
-    for r in rows:
-        r["math"] = json.loads(r["math"] or "{}")
-        r["reasons"] = json.loads(r["reasons"] or "[]")
-    rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / min_price / max_price (both tabs)
+    scan.load_rows(rows)   # math / reasons / auction JSON + auction time left
+    fc = facets.parse_args(request.args)
+    rows = facets.apply(rows, fc)   # gender / size / q / price / auctions only (both tabs)
+    shipping.localize(rows, country_pref(), {wid: w})
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
+    if fc["q"]:
+        good, bad = sorting.cheapest_match(good), sorting.cheapest_match(bad)
     sort, sdir = sorting.parse(request.args)
     good = sorting.sort_rows(good, sort, sdir)
     bad = sorting.sort_rows(bad, sort, sdir)
     w["status"] = json.loads(w.get("last_status") or "{}")
     return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, count=len(good) if tab == "deals" else len(bad), base=base, sort=sort, sdir=sdir,
-                           running=_running, refs=refs, n_good=len(good), n_bad=len(bad))
+                           running=_running, qfix=facets.corrected(fc), refs=refs, n_good=len(good), n_bad=len(bad), can_mutate=owns_watch(w))
 
 
 def _form_to_watch(f):
@@ -304,7 +457,7 @@ def _form_to_watch(f):
             "min_confidence": (num("min_confidence") or 45) / 100, "max_price": num("max_price"),
             "retail": num("retail"), "ask_to_sale": (num("ask_to_sale") or 85) / 100,
             "sizes": f.get("sizes", "").strip()[:80], "product_url": f.get("product_url", "").strip()[:500],
-            "import_ship": num("import_ship") if num("import_ship") is not None else 35,
+            "import_ship": num("import_ship") or None,   # blank / 0 = auto (shipping predictor)
             "import_duty": (num("import_duty") if num("import_duty") is not None else 15) / 100,
             "interval_min": max(15, int(num("interval_min") or 30)), "enabled": 1 if f.get("enabled") else 0}
 
@@ -340,6 +493,8 @@ def _sources_from_simple(f):
         src["bunjang"] = {"query": en}
         if info.get("known"):
             src["vsp"] = {"query": en, "brand": brx}
+        if ebay_enabled():
+            src["ebay"] = {"query": en, "brand": brx}
     if src.get("yahoojp"):
         src["rakuma"] = {"query": src["yahoojp"]["query"], **({"brand": brx} if brx else {})}
     return src
@@ -347,7 +502,7 @@ def _sources_from_simple(f):
 
 @app.route("/watches/new", methods=["GET", "POST"])
 def new_watch():
-    blank = {"sources": {}, "resell_platform": "grailed", "niche": "footwear", "import_ship": 35, "import_duty": 0.15,
+    blank = {"sources": {}, "resell_platform": "grailed", "niche": "footwear", "import_ship": None, "import_duty": 0.15,
              "min_discount": 0.25, "min_profit": 50, "min_confidence": 0.45, "interval_min": 30, "enabled": 1,
              "ship_out": 15, "default_ship_in": 0}
     if request.method == "POST":
@@ -377,30 +532,54 @@ def new_watch():
                 flash(f"Imported {res['added']} reference photo(s)" + (f" and retail ${res['retail']:,.0f}" if res.get("retail") else ""))
             except search.SearchError as e:
                 flash(f"Product link: {e}")
-        start_scan(db.get_watch(wid))
+        if global_limited("scan"):
+            flash("Watch saved. The free server is at its scan limit for this hour; the background poller will scan it shortly.")
+        else:
+            start_scan(db.get_watch(wid))
         return redirect(url_for("watch", wid=wid))
     pre = {k: request.args[k] for k in ("name", "niche", "query", "must_include", "retail", "product_url", "grailed_paths",
                                         "poshmark_brand", "yahoojp_query", "ref_token") if request.args.get(k)}
     return render_template("edit.html", w={**blank, **pre}, fees=scoring.FEES, new=True)
 
 
+def _simple_from_sources(src):
+    if isinstance(src, str):
+        try:
+            src = json.loads(src)
+        except ValueError:
+            src = {}
+    src = src if isinstance(src, dict) else {}
+    grailed = src.get("grailed") or {}
+    return {"grailed_paths": ", ".join(grailed.get("paths") or []),
+            "poshmark_brand": (src.get("poshmark") or {}).get("brand") or "",
+            "yahoojp_query": (src.get("yahoojp") or {}).get("query") or ""}
+
+
 @app.route("/watch/<int:wid>/edit", methods=["GET", "POST"])
-@admin
 def edit_watch(wid):
     w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if request.method == "POST":
         d = _form_to_watch(request.form)
-        if d["sources"] is None:
-            flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
-            return render_template("edit.html", w=_form_view(w, request.form, d), fees=scoring.FEES, new=False)
+        if is_admin() and request.form.get("sources"):
+            if d["sources"] is None:
+                flash("Sources must be valid JSON with keys from: " + ", ".join(FASHION_SOURCES))
+                return render_template("edit.html", w=_form_view(w, request.form, d), fees=scoring.FEES, new=False)
+        else:
+            built = _sources_from_simple(request.form)
+            d["sources"] = built or w.get("sources") or {}
         db.save_watch(d, wid)
         return redirect(url_for("watch", wid=wid))
-    return render_template("edit.html", w=w, fees=scoring.FEES, new=False)
+    view = w if is_admin() else {**w, **_simple_from_sources(w.get("sources"))}
+    return render_template("edit.html", w=view, fees=scoring.FEES, new=False)
 
 
 @app.post("/watch/<int:wid>/delete")
-@admin
 def delete(wid):
+    w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     db.delete_watch(wid)
     return redirect(url_for("index"))
 
@@ -408,10 +587,14 @@ def delete(wid):
 @app.post("/watch/<int:wid>/scan")
 def scan_now(wid):
     w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if w.get("last_scan") and time.time() - w["last_scan"] < 300 and not is_admin():
         flash("This watch was scanned in the last 5 minutes; results below are fresh.")
     elif limited("scan"):
         flash("Scan limit reached (4 per hour). The background poller keeps every watch fresh anyway.")
+    elif global_limited("scan"):
+        flash("The free server is at its scan limit for this hour. The background poller keeps every watch fresh anyway.")
     elif not start_scan(w):
         flash("Already scanning.")
     else:
@@ -421,7 +604,9 @@ def scan_now(wid):
 
 @app.post("/watch/<int:wid>/refs")
 def add_refs(wid):
-    db.get_watch(wid) or abort(404)
+    w = db.get_watch(wid) or abort(404)
+    if not owns_watch(w):
+        abort(403)
     if limited("ref"):
         flash("Reference limit reached for today.")
         return redirect(url_for("watch", wid=wid))
@@ -444,10 +629,13 @@ def add_refs(wid):
 
 
 @app.post("/ref/<int:rid>/delete")
-@admin
 def delete_ref(rid):
     with db.conn() as c:
         r = c.execute("SELECT watch_id FROM refs WHERE id=?", (rid,)).fetchone() or abort(404)
+    w = db.get_watch(r["watch_id"]) or abort(404)
+    if not owns_watch(w):
+        abort(403)
+    with db.conn() as c:
         c.execute("DELETE FROM refs WHERE id=?", (rid,))
     return redirect(url_for("watch", wid=r["watch_id"]))
 
@@ -474,6 +662,8 @@ def visual_search():
         if limited("search") or (live and limited("live_search")):
             v["err"] = ("Live marketplace search is limited to 12 per hour; try 'Indexed only' or come back later."
                         if live else "Search limit reached for this hour. Please try again later.")
+        elif live and global_limited("live_search"):
+            v["err"] = "Live marketplace search is busy on the free server; try 'Indexed only' or come back later."
         else:
             memory.search_started()   # background scan holds off photo analysis meanwhile
             try:
@@ -489,12 +679,15 @@ def visual_search():
             finally:
                 memory.search_finished()
                 memory.trim()
-    return render_template("search.html", form=request.form, **v)
+    # GET ?hint= only fills the box (the feed links here); a live search always starts from the visitor's own click
+    return render_template("search.html", form=request.form if request.method == "POST" else request.args, **v)
 
 
 def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
     import base64
     data = up.read() if up and up.filename else None
+    if not data and not (form.get("image_url") or "").strip():
+        return run_text_search(form, live, f or facets.parse_args({}), sort, sdir)
     qf, product, img_url = search.resolve_query(upload=data, url=form.get("image_url"))
     data = None   # drop the raw upload (up to 7 MB) before the live search allocates more
     show_fakes = bool(form.get("show_fakes"))
@@ -520,11 +713,29 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
         out["results"] = indexed
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
-    translate.annotate(out["results"], timeout=4)   # the (<= 30) ranked results shown: one batched request, cache first
-    out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
+    out["results"] = finish_results(out["results"], sort, sdir)
     token = search.save_search_ref(qf, img_url)
     out["prefill"] = search.watch_prefill(plan, product, token)
     return out
+
+
+def finish_results(rows, sort, sdir):
+    """What every result list needs before it is shown: English titles, auction time left, shipping, gender / size, order."""
+    translate.annotate(rows, timeout=4)   # the ranked results shown: one batched request, cache first
+    auctions.annotate(rows)
+    shipping.annotate(rows, country_pref())
+    return sorting.sort_search(facets.annotate(rows), sort, sdir)
+
+
+def run_text_search(form, live, f, sort, sdir):
+    """/search without a photo: the typed words against the marketplaces and the stored listings."""
+    text, fixed = search.fix_text(form.get("hint"))
+    out = search.text_search(text, f, live, bool(form.get("show_fakes")), country=country_pref())
+    out["results"] = finish_results(out["results"], sort, sdir)
+    app.logger.info("typed search %s: %s", out["plan"].get("q_en"), out["info"])
+    return {**out, "qfix": fixed, "text_only": True, "mode": "words in the title",
+            "n_indexed": sum(1 for r in out["results"] if not r.get("live")),
+            "prefill": search.watch_prefill(out["plan"])}
 
 
 @app.post("/api/search")
@@ -536,6 +747,8 @@ def api_search():
     live = str(request.values.get("live") or j.get("live") or "") in ("1", "true", "yes")
     if live and limited("live_search"):
         return jsonify({"error": "live search rate limited (12/hour)"}), 429
+    if live and global_limited("live_search"):
+        return jsonify({"error": "live search is busy on the free server; try indexed search or come back later"}), 429
     memory.search_started()
     try:
         return _api_search(j, live)
@@ -551,33 +764,51 @@ def api_search():
 
 def _api_search(j, live):
     up = request.files.get("photo")
-    qf, product, _ = search.resolve_query(upload=up.read() if up and up.filename else None,
-                                          url=request.form.get("image_url") or j.get("image_url"))
+    data, url = up.read() if up and up.filename else None, request.form.get("image_url") or j.get("image_url")
+    hint = str(request.form.get("hint") or j.get("hint") or "")
+    typed, fixed = not data and not url and bool(hint.strip()), None
     k = min(30, request.args.get("k", 12, type=int))
-    tags = tagger.tag(qf.get("emb"))
-    plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
     f = facets.parse_args({**{k: j.get(k) for k in FACET_KEYS if j.get(k) is not None},
                            **request.values.to_dict()})
     sort, sdir = sorting.parse_search({"sort": request.values.get("sort") or j.get("sort"),
                                        "dir": request.values.get("dir") or j.get("dir")})
-    plan["facets"] = f if facets.active(f) else None
-    icands = search.indexed_candidates()
-    if facets.active(f):
-        icands = [c for c in icands if facets.row_ok(c, f)]
-    res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
-    if live and plan["queries"]:
-        cands, info = search.live_candidates(qf, plan)
-        res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
-                                   brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
+    country = shipping.norm_country(request.values.get("country") or j.get("country") or country_pref())
+    if typed:
+        text, fixed = search.fix_text(hint)
+        out = search.text_search(text, f, live, k=k, country=country)
+        res, plan, info, tags, mode = out["results"], out["plan"], out["info"], None, "text"
+    else:
+        qf, product, _ = search.resolve_query(upload=data, url=url)
+        tags = tagger.tag(qf.get("emb"))
+        plan = search.plan_live(tags, hint, product)
+        plan["facets"] = f if facets.active(f) else None
+        icands = search.indexed_candidates()
+        if facets.active(f):
+            icands = [c for c in icands if facets.row_ok(c, f)]
+        res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
+        if live and plan["queries"]:
+            cands, info = search.live_candidates(qf, plan)
+            res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
+                                       brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
+        mode = "clip" if qf.get("emb") is not None else "hash+color"
     translate.annotate(res, timeout=4)
+    auctions.annotate(res)
+    shipping.annotate(res, country)
+    for r in res:
+        r["ship"] = shipping.summary(r["ship"])
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
-            "gender", "size")
-    return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
+            "gender", "size", "size_eq", "ship", "auction")
+    results = []
+    for r in res:
+        d = {k_: r.get(k_) for k_ in keep}
+        d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
+        results.append(d)
+    return jsonify({"mode": mode, "detected": tags, "q_corrected": fixed,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
-                    "count": len(res),
+                    "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
-                    "live": info, "results": [{k_: r.get(k_) for k_ in keep} for r in res]})
+                    "live": info, "results": results})
 
 
 @app.route("/settings", methods=["GET", "POST"])
@@ -591,9 +822,9 @@ def settings():
         resp = redirect(url_for("settings"))
         if "auto_translate" in request.form:   # hidden 0 + checkbox 1: the last value wins; absent = leave unchanged
             resp.set_cookie("ds_translate", "1" if request.form.getlist("auto_translate")[-1] == "1" else "0",
-                            max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
-        resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
-        resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/")
+                            max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
+        resp.set_cookie("ds_view", v, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
+        resp.set_cookie("ds_img_size", i, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
         return resp
     if request.method == "POST" and not is_admin():
         if not ADMIN_PW:
@@ -605,6 +836,11 @@ def settings():
             if v == "__clear__":
                 db.set_setting(k, "")
             elif v:
+                try:
+                    alerts.check_webhook(v, discord=(k == "discord_webhook"))
+                except Exception:
+                    flash("That webhook URL is not allowed. Use an https Discord webhook, or any public https URL for the generic webhook.")
+                    return redirect(url_for("settings"))
                 db.set_setting(k, v)
         if request.form.get("test"):
             fake = {"id": "test", "title": "Deal Sniper test alert", "price": 100, "platform": "Test",
@@ -620,7 +856,7 @@ def settings():
 
 def _filters_json(f):
     return {"gender": f["gender"] or None, "size": f["size"] or None, "q": f["q"] or None,
-            "min_price": f["min_price"], "max_price": f["max_price"]}
+            "min_price": f["min_price"], "max_price": f["max_price"], "auction": bool(f.get("auction"))}
 
 
 def _json_titles(rows):
@@ -643,19 +879,78 @@ def feed():
     f = facets.parse_args(request.args)
     limit = min(100, request.args.get("limit", 50, type=int))
     platform = request.args.get("platform") or None
-    rows = scan.top_deals(request.args.get("watch", type=int), limit=400 if (facets.active(f) or platform) else limit,
-                          min_score=request.args.get("min_score", 0, type=float))
+    wid, min_score = request.args.get("watch", type=int), request.args.get("min_score", 0, type=float)
+    rows = scan.search_deals(f, wid, min_score=min_score) if f["q"] else \
+        scan.top_deals(wid, limit=400 if (facets.active(f) or platform) else limit, min_score=min_score)
     if platform:
         rows = [r for r in rows if (r.get("platform") or "").lower() == platform.lower().replace("+", " ")]
-    rows = facets.apply(rows, f)[:limit]
+    rows = facets.apply(rows, f)
+    if not f["q"]:
+        rows = rows[:limit]
+    country = country_pref()
+    shipping.localize(rows, country, {w["id"]: w for w in db.get_watches()})
+    if f["q"]:
+        rows = sorting.cheapest_match(rows)[:limit]
+    for r in rows:
+        r["ship"] = shipping.summary(r["ship"])
     sort, sdir = sorting.parse(request.args)
     rows = sorting.sort_rows(rows, sort, sdir)
     rows = _json_titles(rows)
-    keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "gender", "url", "image", "location",
-            "first_seen", "score", "math", "verdict", "auth_score", "reasons")
+    keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "size_eq", "gender", "url", "image", "location",
+            "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons", "auction")
+    deals = []
+    for r in rows:
+        d = {k: r.get(k) for k in keep}
+        d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
+        deals.append(d)
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
-                    "filters": _filters_json(f),
-                    "deals": [{k: r.get(k) for k in keep} for r in rows]})
+                    "filters": _filters_json(f), "q_corrected": facets.corrected(f), "ship_country": country,
+                    "deals": deals})
+
+
+@app.route("/shipping", methods=["GET", "POST"])
+def shipping_page():
+    """Delivery-country picker (cookie, public, no login) + how the shipping predictor works."""
+    if request.method == "POST":
+        c = shipping.norm_country(request.form.get("country"))
+        flash(f"Delivery country set to {shipping.COUNTRIES[c][0]}. Shipping estimates and net flip profit now use it.")
+        resp = redirect(safe_next(request.form.get("next"), url_for("shipping_page")))
+        resp.set_cookie("ds_country", c, max_age=DISPLAY_MAX_AGE, samesite="Lax", path="/", secure=COOKIE_SECURE)
+        return resp
+    c = country_pref()
+    samples = []
+    for cat in ("t-shirt", "hoodie", "jeans", "jacket", "leather jacket", "low-top sneakers", "combat boots", "tote bag"):
+        row = {"category": cat}
+        for plat, origin in (("Yahoo JP", "jp"), ("Bunjang", "kr")):
+            row[origin] = shipping.quote({"platform": plat, "title": cat, "price": 300, "shipping": None}, c)
+        samples.append(row)
+    return render_template("shipping.html", options=shipping.country_options(), country=c, info=shipping.COUNTRIES[c],
+                           samples=samples)
+
+
+@app.post("/api/ship_quote")
+def api_ship_quote():
+    """Shipping + import estimates for up to 100 listings ({platform, title, en, price}) to ?country= / the cookie
+    country. The Saved page uses it (saved listings live in the browser)."""
+    j = request.get_json(silent=True)
+    j = j if isinstance(j, dict) else {}
+    country = shipping.norm_country(j.get("country") or country_pref())
+    out = []
+    for it in (j.get("items") or [])[:100]:
+        if not isinstance(it, dict):
+            out.append(None)
+            continue
+        try:
+            price = float(it.get("price")) if it.get("price") is not None else 0.0
+        except (TypeError, ValueError):
+            price = 0.0
+        q = shipping.quote({"platform": str(it.get("platform") or "")[:40], "title": str(it.get("title") or "")[:300],
+                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": None}, country)
+        s = shipping.summary(q)
+        if s:
+            s["note"] = shipping.breakdown(q)
+        out.append(s)
+    return jsonify({"country": country, "country_name": shipping.COUNTRIES[country][0], "quotes": out})
 
 
 @app.route("/saved")
@@ -669,6 +964,52 @@ def sources():
     return render_template("sources.html", status=STATUS, ebay=ebay_enabled())
 
 
+app.jinja_env.globals["ebay_on"] = ebay_enabled
+
+
+def _ebay_endpoint():
+    """The exact URL registered on eBay's Marketplace Account Deletion page.
+    Production requires EBAY_DELETION_ENDPOINT so the challenge hash does not depend on Host."""
+    fixed = (os.environ.get("EBAY_DELETION_ENDPOINT") or "").strip()
+    if fixed:
+        return fixed
+    if _PROD:
+        abort(404)
+    return re.sub(r"^http://", "https://", request.base_url).strip()
+
+
+@app.route("/ebay/account-deletion", methods=["GET", "POST"])
+def ebay_account_deletion():
+    """eBay Marketplace Account Deletion webhook (required before eBay enables a Production keyset).
+    GET ?challenge_code= -> {"challengeResponse": sha256(code + verification token + endpoint)}.
+    POST notification -> verify X-EBAY-SIGNATURE, then blank the seller name on stored eBay listings and photos."""
+    token = os.environ.get("EBAY_VERIFICATION_TOKEN", "").strip()
+    if not token:
+        abort(404)
+    if request.method == "GET":
+        code = request.args.get("challenge_code", "")
+        if not code:
+            abort(400)
+        digest = hashlib.sha256((code + token + _ebay_endpoint()).encode()).hexdigest()
+        return jsonify(challengeResponse=digest)
+    if (request.content_length or 0) > 64 * 1024:
+        abort(413)
+    raw = request.get_data(cache=True) or b""
+    try:
+        ebay_notify.verify(raw, request.headers.get("X-EBAY-SIGNATURE"))
+    except ebay_notify.BadSignature:
+        abort(412)
+    j = request.get_json(silent=True) or {}
+    data = (j.get("notification") or {}).get("data") or {}
+    names = [str(data.get(k)).strip() for k in ("username", "userId") if data.get(k)]
+    if names:
+        ph = ",".join("?" * len(names))
+        with db.conn() as c:
+            c.execute(f"UPDATE listings SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE photo_index SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+    return "", 204
+
+
 @app.route("/engine")
 def engine():
     with db.conn() as c:
@@ -676,9 +1017,8 @@ def engine():
     return render_template("engine.html", counts={r["verdict"]: r["n"] for r in counts})
 
 
-@app.route("/healthz")
-def healthz():
-    """Liveness + a few numbers for the 512 MB free instance (no secrets)."""
+def _health_detail():
+    """Liveness plus RAM and scan numbers for the 512 MB free instance (no secrets)."""
     rss = peak = None
     try:
         for line in open("/proc/self/status"):
@@ -694,11 +1034,20 @@ def healthz():
         dbok = True
     except Exception:
         n, dbok = None, False
-    return jsonify({"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
-                    "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
-                    "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
-                    "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
-                    "translate": translate.stats()}), (200 if dbok else 503)
+    return {"ok": dbok, "pid": os.getpid(), "up_s": int(time.time() - BOOT), "stage": scan.STAGE["s"],
+            "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
+            "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
+            "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
+            "translate": translate.stats(),
+            "ebay": {"keys": ebay_enabled(), "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}}
+
+
+@app.route("/healthz")
+def healthz():
+    """Public liveness is only {ok}. Admin sees the RAM payload used after deploys."""
+    detail = _health_detail()
+    body = detail if is_admin() else {"ok": detail["ok"]}
+    return jsonify(body), (200 if detail["ok"] else 503)
 
 
 def _inline_poller():

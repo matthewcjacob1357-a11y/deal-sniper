@@ -519,7 +519,12 @@ def test_indexed_candidates_expose_title_en(client):
     assert [r["title_en"] for r in rows] == ["Rick Owens Men's Sweatshirt M"]
 
 
-def test_healthz_reports_translation_progress(jp):
+def test_healthz_reports_translation_progress(jp, monkeypatch):
     c, d = jp
+    assert c.get("/healthz").get_json() == {"ok": True}
+    import app as appmod
+    monkeypatch.setattr(appmod, "ADMIN_PW", "s3cret")
+    with c.session_transaction() as s:
+        s["admin"] = True
     j = c.get("/healthz").get_json()
     assert j["ok"] and j["translate"]["translated"] == 2 and "pending" in j["translate"] and "cached" in j["translate"]

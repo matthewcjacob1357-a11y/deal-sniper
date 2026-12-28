@@ -1,0 +1,3 @@
+{#- Landed cost (shipping, proxy fees, duty, tax to the visitor's country) shown right after the item price: "$120 + $48 landed". -#}
+{%- set q = r.ship if r.ship is defined else none -%}
+{%- if q and q.total %} <span class="landed shipest" title="{{ q|shipnote }}">+ {{ q.total|money }} <small>landed → {{ q.country }}</small></span>{% elif q is none and r.ship is defined and ds_country != 'US' %} <span class="landed mut" title="US marketplace: the seller's own international shipping is not estimated"><small>+ intl shipping (ships from US)</small></span>{% endif -%}
