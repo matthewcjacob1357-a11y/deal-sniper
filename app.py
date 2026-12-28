@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -25,7 +25,7 @@ ADMIN_PW = os.environ.get("DS_ADMIN_PASSWORD", "")
 SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
-          "ref": (12, 86400), "login": (8, 3600)}
+          "ref": (12, 86400), "login": (8, 3600), "appraise": (60, 3600)}
 # Shared anonymous budget so many client IPs cannot stack CLIP work on the 512 MB box.
 GLOBAL_LIMITS = {"scan": (16, 3600), "live_search": (24, 3600)}
 BOOT = time.time()
@@ -33,7 +33,7 @@ db.init()
 seeds.seed(db)
 _running = set()
 SCAN_LOCK = threading.Lock()  # one scan at a time (CPU/RAM on the free tier)
-_CSRF_EXEMPT = {"/ebay/account-deletion"}
+_CSRF_EXEMPT = {"/ebay/account-deletion", "/api/appraise"}   # appraise: called by the browser extension, changes nothing
 _SAFE_NEXT = re.compile(r"^/[^/\\]")
 COOKIE_SECURE = app.config["SESSION_COOKIE_SECURE"]
 CSP = ("default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline'; "
@@ -809,6 +809,20 @@ def _api_search(j, live):
                     "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": results})
+
+
+@app.post("/api/appraise")
+def api_appraise():
+    """Score one listing from its name, price and address (browser extension, extension/). Stores nothing."""
+    if limited("appraise"):
+        return jsonify({"error": "That's 60 checks this hour. Please try again later."}), 429
+    j = request.get_json(silent=True) if (request.content_length or 0) <= 8192 else None
+    if not isinstance(j, dict):
+        return jsonify({"error": "Send the listing as a small JSON object."}), 400
+    try:
+        return jsonify(appraise.appraise(j))
+    except appraise.AppraiseError as e:
+        return jsonify({"error": str(e)}), 400
 
 
 @app.route("/settings", methods=["GET", "POST"])
