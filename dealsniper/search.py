@@ -427,6 +427,7 @@ def rank_text(rows, text, k=TEXT_K, fill=10):
     for r in rows:
         s, share, tier = query.score(text, " ".join(str(r.get(x) or "") for x in ("title", "title_en", "brand")),
                                          f"{r.get('seller') or ''} {r.get('platform') or ''}")
+        tier = facets.borrowed_tier(r, text, tier)
         key = r.get("url") or r["id"]
         if tier < 0 or key in seen or share < 0.5:
             continue

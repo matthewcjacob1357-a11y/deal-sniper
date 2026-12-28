@@ -38,6 +38,7 @@ def comp_eligible(v):
         return True
     return v["verdict"] == REVIEW and not any(r["impact"] < 0 and r["signal"] in FAKE_PATTERN for r in v["reasons"])
 NEWISH = {"New", "New with tags", "New (boutique)", "Like new"}
+WORN = {"Flawed", "Used (fair)", "Used - fair", "Worn", "Fair", "Poor"}
 PEER = {"Grailed", "Poshmark", "Yahoo JP", "Depop", "Mercari", "eBay", "Craigslist", "Rakuma", "Bunjang",
         "eBay UK", "eBay DE", "eBay FR", "eBay IT"}
 
@@ -47,6 +48,8 @@ AGENT_CUES = re.compile(
     r"dropship|warehouse stock|\bdm (?:for|me) (?:link|price)\b)", re.I)
 
 REUSE_HAMMING = 6
+TOO_CHEAP = 0.30          # of the market price; same line as scoring.confidence's 'usually a scam, fake or wrong item'
+REVIEW_CAP = 65           # a too-cheap listing can't score higher than this (= Review Carefully)
 TEMPLATE_JACCARD = 0.6
 
 
@@ -134,7 +137,7 @@ def s2_qc(l):
 def s3_price(l, stats, retail, lower_tail_cluster):
     out = []
     newish = l.get("condition") in NEWISH
-    flawed = l.get("condition") in ("Flawed", "Used (fair)", "Used - fair", "Worn", "Fair", "Poor")
+    flawed = l.get("condition") in WORN
     if retail and newish and l["price"] <= 0.40 * retail:
         like = l.get("condition") == "Like new"
         out.append(_r("S3", f"'{'Like new' if like else 'New'}' at {int(100*l['price']/retail)}% of retail",
@@ -149,6 +152,16 @@ def s3_price(l, stats, retail, lower_tail_cluster):
     if l["id"] in lower_tail_cluster:
         out.append(_r("S3", "Bunched with other cheap 'new' listings", -25, lower_tail_cluster[l["id"]]))
     return out
+
+
+def too_cheap(l, market, score):
+    """A person-to-person listing far below the market is never a 'Verified Lead', however clean it looks. Only lowers the
+    score to REVIEW_CAP, so this alone never quarantines a real steal. Worn/flawed items and live auctions are left alone."""
+    if (not market or score <= REVIEW_CAP or l["platform"] not in PEER or l["price"] >= TOO_CHEAP * market
+            or l.get("condition") in WORN or l.get("auction")):
+        return []
+    return [_r("S3", "Too cheap to trust", REVIEW_CAP - score,
+               f"{100 * l['price'] / market:.0f}% of the usual ${market:,.0f}; check photos and seller before buying")]
 
 
 def lower_tail_clusters(batch, stats, retail):
@@ -283,6 +296,9 @@ def assess(batch, watch, history=(), refs=(), comp_prices=(), market=None):
         reasons, hard_fake, noise, rsim = pre[l["id"]]
         reasons = reasons + s3_price(l, stats, retail, tail) + s1_studio(l, market, retail)
         score = max(0, min(100, 90 + sum(r["impact"] for r in reasons if r["impact"] > -100)))
+        if not noise and not hard_fake:
+            cheap = too_cheap(l, market or (math.exp(stats[0]) if stats else None), score)
+            reasons, score = reasons + cheap, score + sum(r["impact"] for r in cheap)
         if noise:
             verdict = NOISE
         elif hard_fake or score < 45:
