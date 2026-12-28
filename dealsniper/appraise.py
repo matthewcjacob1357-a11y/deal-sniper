@@ -16,8 +16,9 @@ from . import authenticity, db, filters, product_import, query, scoring, search,
 MAX_ROWS, MAX_SIMILAR = 4000, 60      # stored listings read / used for one estimate
 MIN_SIMILAR = 5         # fewest look-alike listings that make a market price
 ROUGH = 0.7             # confidence multiplier for a price from look-alikes instead of a watch
-LANDED = {"JPY": "jp", "KRW": "kr", "CAD": "ca"}      # currencies whose import costs the shipping predictor knows
-HOSTS = {"grailed.com": "Grailed", "poshmark.com": "Poshmark", "ebay.com": "eBay", "depop.com": "Depop", "mercari.com": "Mercari",
+LANDED = {"JPY": "jp", "KRW": "kr", "CAD": "ca", "GBP": "gb", "EUR": "de"}      # currencies whose import costs the shipping predictor knows
+HOSTS = {"grailed.com": "Grailed", "poshmark.com": "Poshmark", "ebay.com": "eBay", "ebay.co.uk": "eBay UK",
+         "ebay.de": "eBay DE", "ebay.fr": "eBay FR", "ebay.it": "eBay IT", "depop.com": "Depop", "mercari.com": "Mercari",
          "therealreal.com": "The RealReal", "vestiairecollective.com": "Vestiaire", "vinted.com": "Vinted", "vinted.co.uk": "Vinted",
          "auctions.yahoo.co.jp": "Yahoo JP", "fril.jp": "Rakuma", "globalbunjang.com": "Bunjang",
          "ec.2ndstreetusa.com": "2nd Street USA", "vspconsignment.com": "VSP"}
@@ -51,11 +52,11 @@ def stored_url(url):
     """The URL Deal Sniper's scrapers store for the same listing page (marketplaces add title slugs and tracking args)."""
     for rx, out in ((r"grailed\.com/listings/(\d+)", "https://www.grailed.com/listings/{}"),
                     (r"poshmark\.com/listing/(?:[^/?#]*-)?([0-9a-f]{24})\b", "https://poshmark.com/listing/{}"),
-                    (r"ebay\.com/itm/(?:[^/?#]+/)?(\d+)", "https://www.ebay.com/itm/{}"),
+                    (r"ebay\.(com|co\.uk|de|fr|it)/itm/(?:[^/?#]+/)?(\d+)", "https://www.ebay.{}/itm/{}"),
                     (r"auctions\.yahoo\.co\.jp/jp/auction/(\w+)", "https://auctions.yahoo.co.jp/jp/auction/{}")):
         m = re.search(rx, url)
         if m:
-            return out.format(m.group(1))
+            return out.format(*m.groups())
     return re.split(r"[?#]", url)[0]
 
 
@@ -219,7 +220,7 @@ def appraise(j, now=None):
         notes.append(f"Import shipping, duty and tax from outside the US aren't included ({l['currency']} listing).")
     elif m and l["shipping"] is None and not l.get("import"):
         notes.append(f"No shipping cost was entered, so ${float(w.get('default_ship_in') or 15):,.0f} is assumed.")
-    if l["platform"] in ("Yahoo JP", "eBay"):
+    if l["platform"] == "Yahoo JP" or l["platform"].startswith("eBay"):
         notes.append("If this is a live auction, the price is the current bid and will probably rise.")
     notes.append("Deal Sniper has checked this listing's photo." if photo else "The photo wasn't checked, only the wording and price.")
     code, head = verdict_label(m, auth, noise)

@@ -60,8 +60,11 @@ def test_shipping_and_currency(geo, monkeypatch):
     monkeypatch.setenv("DS_JPY_USD", "0.0065")
     free, unknown = ask(c, shipping="0")[1], ask(c)[1]
     assert free["math"]["cost"] == 250 and unknown["math"]["cost"] > 250
-    gb = ask(c, price="200", currency="GBP")[1]
-    assert gb["price"] == 250 and gb["asked"] == {"price": 200, "currency": "GBP"} and any("aren't included" in n for n in gb["notes"])
+    gb = ask(c, price="200", currency="GBP", shipping="20")[1]
+    assert gb["price"] == 250 and gb["asked"] == {"price": 200, "currency": "GBP"}
+    assert gb["math"]["import_cost"] > 25 and gb["math"]["cost"] == pytest.approx(250 + gb["math"]["import_cost"])    # £20 post + duty, once
+    monkeypatch.setattr(appraise.product_import, "to_usd", lambda amount, cur: (amount * 0.65, 0.65))
+    assert any("aren't included" in n for n in ask(c, currency="AUD")[1]["notes"])
     jp = ask(c, title="リックオウエンス ジオバスケット", price="38,000", currency="JPY", url="https://auctions.yahoo.co.jp/jp/auction/x1")[1]
     assert jp["basis"] == "watch" and jp["math"]["import_cost"] > 20 and any("current bid" in n for n in jp["notes"])
 
@@ -132,6 +135,7 @@ def test_needs_no_csrf_token_stores_nothing_and_is_rate_limited(geo, monkeypatch
     ("https://www.grailed.com/listings/123-rick-owens?x=1", "https://www.grailed.com/listings/123"),
     ("https://poshmark.com/listing/Rick-Owens-Geo-65a1b2c3d4e5f60718293a4b", "https://poshmark.com/listing/65a1b2c3d4e5f60718293a4b"),
     ("https://www.ebay.com/itm/some-title/1234567890?hash=1", "https://www.ebay.com/itm/1234567890"),
+    ("https://www.ebay.co.uk/itm/1234567890?x=1", "https://www.ebay.co.uk/itm/1234567890"),
     ("https://shop.example/products/a?variant=2#x", "https://shop.example/products/a")])
 def test_stored_url(url, want):
     assert appraise.stored_url(url) == want

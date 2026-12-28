@@ -38,7 +38,8 @@ def comp_eligible(v):
         return True
     return v["verdict"] == REVIEW and not any(r["impact"] < 0 and r["signal"] in FAKE_PATTERN for r in v["reasons"])
 NEWISH = {"New", "New with tags", "New (boutique)", "Like new"}
-PEER = {"Grailed", "Poshmark", "Yahoo JP", "Depop", "Mercari", "eBay", "Craigslist", "Rakuma", "Bunjang"}
+PEER = {"Grailed", "Poshmark", "Yahoo JP", "Depop", "Mercari", "eBay", "Craigslist", "Rakuma", "Bunjang",
+        "eBay UK", "eBay DE", "eBay FR", "eBay IT"}
 
 AGENT_CUES = re.compile(
     r"(yupoo|weidian|taobao|\b1688\b|pandabuy|cssbuy|kakobuy|superbuy|sugargoo|hagobuy|allchinabuy|cnfans|"
