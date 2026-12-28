@@ -2,6 +2,7 @@
 <section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only (nothing is sent to the server).<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
 <section class="card toolbar"><div class="facets">
 <div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<div><label for="sv-store">Marketplace</label><select id="sv-store" style="width:190px">{% with sel = none %}{% include "_stores.html" %}{% endwith %}</select></div>
 <div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:190px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label class="check" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc"> Live auctions</label>
 <button type="button" class="btn sec" id="sv-clear" style="margin-left:auto">Clear saved</button></div>
@@ -42,7 +43,7 @@ function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('
  var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);if(dl(l)){var md=el('a','more','Details →');md.href=dl(l);t1.appendChild(document.createTextNode(' '));t1.appendChild(md)}t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
  var tp_=el('td');tp_.appendChild(price(null,l));if(typeof l.profit==='number'){tp_.appendChild(document.createElement('br'));tp_.appendChild(el('span',l.profit>0?'good':'bad',(l.profit>0?'+':'')+money(l.profit)+' profit'))}tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
  var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';t4.appendChild(rm);tr.appendChild(t4);return tr}
-function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){return (l.title||'')+' '+(l.en||'')+' '+(l.platform||'')},auc=$('sv-auc').checked,fix=q?QM.correct(q,all.map(hay)):null,list=all.filter(function(l){return (!auc||live(l))&&QM.matches(hay(l),fix||q)});
+function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){return (l.title||'')+' '+(l.en||'')+' '+(l.platform||'')},auc=$('sv-auc').checked,store=$('sv-store').value.toLowerCase(),fix=q?QM.correct(q,all.map(hay)):null,list=all.filter(function(l){return (!store||(l.platform||'').toLowerCase()===store)&&(!auc||live(l))&&QM.matches(hay(l),fix||q)});
  if($('sv-sort').value==='ends')list=list.map(function(l,i){return[l,i]}).sort(function(a,b){var x=live(a[0])?secsLeft(a[0]):null,y=live(b[0])?secsLeft(b[0]):null;
   if(x===null&&y===null)return a[1]-b[1];if(x===null)return 1;if(y===null)return -1;return x-y||a[1]-b[1]}).map(function(p){return p[0]});
  else if(q.trim()||$('sv-sort').value==='price')list=list.slice().sort(function(a,b){return(a.price==null?1/0:a.price)-(b.price==null?1/0:b.price)||0});   /* a text search puts low prices first, as on the feed */
@@ -63,7 +64,7 @@ function ship(list){if(!list.length)return;var seq=++shipSeq;
   j.quotes.forEach(function(q,i){var s;if(q&&q.total){s=el('span','landed shipest',' + '+money(q.total)+' ');s.appendChild(el('small',null,'landed → '+j.country));s.title=q.note}
    else if(!q&&j.country!=='US'){s=el('span','landed mut',' ');s.appendChild(el('small',null,'+ intl shipping (ships from US)'));s.title="US marketplace: the seller's own international shipping is not estimated"}else return;
    [gal.children[i]&&gal.children[i].querySelector('.pr'),rows.children[i]&&rows.children[i].querySelector('td:nth-child(3)')].forEach(function(t){if(t)t.appendChild(s.cloneNode(true))})})}).catch(function(){})}
-$('sv-q').addEventListener('input',render);$('sv-sort').addEventListener('change',render);$('sv-auc').addEventListener('change',render);
+$('sv-q').addEventListener('input',render);$('sv-sort').addEventListener('change',render);$('sv-auc').addEventListener('change',render);$('sv-store').addEventListener('change',render);
 $('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});
 document.addEventListener('ds:saved',render);document.addEventListener('DOMContentLoaded',render);   /* window.DS comes from the script at the end of <body> */
