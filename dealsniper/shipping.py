@@ -12,6 +12,8 @@ Pure data + arithmetic (no network, no models, a few KB of RAM). Three steps:
      * Bunjang Global -> one of its Korean warehouse partners (Delivered Korea / Paysable / Kfriday)
        -> Korea Post K-Packet (<= 2 kg) or EMS. Charged on max(actual, L*W*H/6000).
      * VSP Consignment (Canada) ships itself: flat cross-border rates.
+     * Kindal / TreFac Style (Japan) are priced on the same proxy + EMS route as Yahoo! Auctions JP.
+     * Marrkt (UK) ships itself: flat DHL rates, and it covers US taxes and tariffs.
      * US marketplaces: their own domestic shipping (already on the listing); not estimated abroad.
 3. Import charges for the destination country: duty and VAT/GST/sales tax with the local
    thresholds, plus the carrier's customs-handling fee.
@@ -231,6 +233,10 @@ KR_FORWARD_KRW = 5000          # partner forwarding/packing fee per parcel
 CA_FLAT = {"US": 25.0, "CA": 12.0}
 CA_FLAT_OTHER = 45.0
 
+# Marrkt (UK), GBP, from marrkt.com/policies/shipping-policy (2026-12-28): UK DPD 6.50 (free over 50), Europe DHL
+# 12-18 by road, everywhere else 25 by DHL air. Its storefront says "USA - No taxes, tariffs or duties!".
+UK_DOMESTIC_GBP, UK_FREE_OVER_GBP, UK_EU_GBP, UK_WORLD_GBP = 6.5, 50, 18, 25
+
 
 def _interp(table, kg):
     """Price at `kg` from (kg, price) anchors: exact step, linear between anchors, slope-extended past the end."""
@@ -303,10 +309,11 @@ _JP_ZONE = {"CN": 1, "KR": 1, "TW": 1, "HK": 2, "SG": 2, "US": 4, "BR": 5, "ZZ":
 # Korea Post: nearest country with a published table
 _KR_AS = {"NZ": "AU", "SG": "HK", "TW": "HK", "MX": "US", "BR": "US", "ZZ": "US", "IT": "FR", "NL": "DE", "BE": "FR",
           "IE": "GB", "AT": "DE", "SE": "DE", "DK": "DE", "FI": "DE", "PT": "ES", "PL": "DE"}
-ORIGIN = {"Yahoo JP": "jp", "Rakuma": "jp", "Bunjang": "kr", "VSP": "ca"}
-ORIGIN_COUNTRY = {"jp": "JP", "kr": "KR", "ca": "CA", "us": "US"}
+ORIGIN = {"Yahoo JP": "jp", "Rakuma": "jp", "Bunjang": "kr", "VSP": "ca",
+          "Kindal": "jp", "TreFac Style": "jp", "Marrkt": "uk"}
+ORIGIN_COUNTRY = {"jp": "JP", "kr": "KR", "ca": "CA", "us": "US", "uk": "GB"}
 ROUTE_LABEL = {"jp": "Buyee proxy + Japan Post EMS", "kr": "Bunjang warehouse partner + Korea Post",
-               "ca": "VSP Consignment direct", "us": "US domestic"}
+               "ca": "VSP Consignment direct", "uk": "Marrkt direct (DHL)", "us": "US domestic"}
 
 
 def norm_country(c):
@@ -323,7 +330,7 @@ def country_options():
 
 
 def origin_of(listing):
-    if listing.get("landed") in ("jp", "kr", "ca"):
+    if listing.get("landed") in ("jp", "kr", "ca", "uk"):
         return listing["landed"]
     o = ORIGIN.get(listing.get("platform") or "")
     if o:
@@ -414,6 +421,14 @@ def quote(listing, country=None, watch=None, niche=None, on=None):
                 intl, method = _interp(EMS_KR.get(to, EMS_KR["US"]), kg) * krw, f"Korea Post EMS, {kg:g} kg"
         else:
             method = "domestic (Korea)"
+    elif origin == "uk":
+        gbp = _fx("GBP")
+        if dest_home:
+            domestic = 0.0 if price >= UK_FREE_OVER_GBP * gbp else UK_DOMESTIC_GBP * gbp
+            method = "domestic (UK)"
+        else:
+            intl = (UK_EU_GBP if country in EU else UK_WORLD_GBP) * gbp
+            method = "Marrkt DHL flat rate"
     else:   # ca
         intl = CA_FLAT.get(country, CA_FLAT_OTHER)
         method = "VSP flat rate"
@@ -422,6 +437,8 @@ def quote(listing, country=None, watch=None, niche=None, on=None):
         intl, override, method = float(ship_override), True, "watch's shipping override"
     d, t, h = (0.0, 0.0, 0.0) if dest_home else import_charges(
         price, intl, country, watch.get("import_duty") if country == "US" else None)
+    if origin == "uk" and country == "US":
+        d = t = h = 0.0                          # the shop covers US import charges
     total = domestic + fees + intl + d + t + h
     return dict(p, origin=origin, country=country, route=ROUTE_LABEL[origin], method=method, chargeable_g=chargeable,
                 domestic=round(domestic, 2), fees=round(fees, 2), intl=round(intl, 2), duty=d, tax=t, handling=h,

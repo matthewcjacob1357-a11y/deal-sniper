@@ -17,7 +17,7 @@ import numpy as np
 
 from . import auctions, authenticity, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
 from .fetch import Blocked
-from .sources import SOURCES, ebay_enabled
+from .sources import SHOPIFY_SHOPS, SOURCES, ebay_enabled
 
 LIVE_MAX = 24            # thumbnails embedded per live search
 LIVE_PER_SOURCE = 14
@@ -200,6 +200,9 @@ def plan_live(tags=None, hint="", product=None):
         queries["rakuma"] = {"query": q_jp, **({"brand": brx} if brx else {})}
     if info and info.get("known"):
         queries["vsp"] = {"query": q_en, "brand": brx}
+        queries["trefac"] = {"query": q_jp, "brand": brx}
+        for k, s in SHOPIFY_SHOPS.items():
+            queries[k] = {"query": q_jp if s["lang"] == "jp" else q_en, "brand": brx}
     if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
         queries["ebay"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
@@ -215,7 +218,8 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay"}
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay",
+           "trefac": "trefac", **{k: k for k in SHOPIFY_SHOPS}}
 
 
 def _run_source(name, params):
@@ -314,7 +318,9 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
     deadline = t0 + budget
     queries = plan.get("queries") or {}
     # the thumbnail budget (= RAM/latency) stays `limit` however many sources run
-    quota = max(3, min(LIVE_PER_SOURCE, limit // max(1, len(queries))))
+    # (the first sources get the remainder, so no slot is wasted)
+    share, extra = divmod(limit, max(1, len(queries)))
+    quota = {n: max(1, min(LIVE_PER_SOURCE, share + (i < extra))) for i, n in enumerate(queries)}
     src = {_pool.submit(run, n, p): n for n, p in queries.items()}
     imgs, status, seen, fetched = {}, {}, set(), 0
     try:
@@ -328,7 +334,7 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
                 status[n], items = f"blocked: {e}", []
             except Exception as e:
                 status[n], items = f"error: {type(e).__name__}", []
-            for l in select_lane(items, plan, quota, seen):
+            for l in select_lane(items, plan, quota[n], seen):
                 imgs[_pool.submit(feat, l["image"])] = l
     except FuturesTimeout:
         pass
@@ -373,7 +379,7 @@ def rank_live(qf, cands, plan, k=24, show_fakes=False):
 
 
 # ------------------------------------------------------------------ typed search (no photo)
-TEXT_LIVE_MAX = 112      # listings kept from a typed live search (no thumbnails are fetched, so more than LIVE_MAX)
+TEXT_LIVE_MAX = 182      # listings kept from a typed live search (no thumbnails are fetched, so more than LIVE_MAX)
 TEXT_K = 48              # results shown
 _NO_PHOTO = {"emb": None, "phash": None, "dhash": None, "color": None}
 

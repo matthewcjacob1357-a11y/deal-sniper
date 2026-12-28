@@ -255,7 +255,7 @@ BOTTOMS = re.compile(
     r"(?<![a-z])(?:pants|trousers|jeans|denim(?! (?:jacket|shirt|vest))|shorts|slacks|chinos|cargos?|joggers|"
     r"sweatpants|skirts?|leggings|bottoms?)(?![a-z])|パンツ|ジーンズ|スラックス|ショーツ|スカート|바지|팬츠|청바지|슬랙스|반바지|스커트",
     re.I)
-_JP_PLATFORMS = ("yahoo", "rakuma", "mercari", "2nd street")
+_JP_PLATFORMS = ("yahoo", "rakuma", "mercari", "2nd street", "kindal", "trefac")
 _KR_PLATFORMS = ("bunjang",)
 
 

@@ -4,7 +4,7 @@ fixtures) and a fetch wrapper. Every listing is normalised to the same dict:
 platform, id, title, price, shipping, currency, condition, url, image, seller,
 location, listed_at, extra
 """
-import base64, html as htmlmod, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, functools, html as htmlmod, json, os, re, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
 from .fetch import Blocked, get
 
@@ -428,6 +428,138 @@ def vsp(params, query, timeout=25):
                          timeout=timeout, ttl=600).decode("utf-8", "ignore")), params)
 
 
+# ---------------------------------------------------------------- more Shopify shops (one connector, one entry each)
+# To add a shop: check its robots.txt allows /search, add an entry here, then its trust in scoring.PLATFORM_TRUST and,
+# for an import, its origin in shipping.ORIGIN. Everything else (watch form, live search, badges) reads this table.
+#   lang: which query it gets ("jp" / "en"); landed: import origin for shipping.py (None = US domestic).
+# These are retail-priced shops, so none of them joins the US comp pool.
+SHOPIFY_SHOPS = {
+    "kindal": {"base": "https://shop.kind.co.jp", "platform": "Kindal", "label": "Kindal (JP)", "region": "JP",
+               "location": "Japan", "landed": "jp", "lang": "jp",
+               "about": "Kindal (Japanese designer resale chain); JPY->USD; landed cost via a JP proxy; not a US comp."},
+    "archivereloaded": {"base": "https://archivereloaded.com", "platform": "Archive Reloaded", "label": "Archive Reloaded (US)",
+                        "region": "US", "location": "US", "landed": None, "lang": "en", "shipping": 0.0,
+                        "about": "Archive Reloaded (US archive-fashion shop); USD; free US shipping; not a US comp (retail prices)."},
+    "marrkt": {"base": "https://www.marrkt.com", "platform": "Marrkt", "label": "Marrkt (UK)", "region": "UK",
+               "location": "UK", "landed": "uk", "lang": "en",
+               "about": "Marrkt (UK pre-owned menswear); GBP->USD; flat GBP 25 DHL, US duties covered by the shop; not a US comp."},
+}
+
+
+def _shop_events(html):
+    """{product id: {image, sizes}} from the search event every Shopify storefront embeds for its web pixels.
+    Works whatever the theme's grid looks like (lazy-loaded photos, script-rendered cards)."""
+    m = re.search(r'"events":("(?:[^"\\]|\\.)*")', html)
+    try:
+        events = json.loads(json.loads(m.group(1))) if m else []
+        found = [v for name, data in events if name == "search_submitted"
+                 for v in data["searchResult"]["productVariants"]]
+        return {str(v["product"]["id"]): (v.get("image") or {}).get("src") or "" for v in found}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def _shop_products(html):
+    """{product id: product} for themes that also print full product JSON (stock, tags, dates), e.g. Kindal."""
+    out, dec = {}, json.JSONDecoder()
+    for m in re.finditer(r"searchResult\.push\((?=\{)", html):
+        try:
+            p, _ = dec.raw_decode(html, m.end())
+        except ValueError:
+            continue
+        out[str(p.get("id"))] = p
+    return out
+
+
+def _cdn_img(src, width=400):
+    if "/cdn/shop/" not in (src or ""):
+        return ""
+    src = "https:" + src if src.startswith("//") else src
+    return src + ("&" if "?" in src else "?") + f"width={width}"
+
+
+def parse_shop(key, html):
+    shop = SHOPIFY_SHOPS[key]
+    images, products = _shop_events(html), _shop_products(html)
+    sizes = {}
+    m = re.search(r"var meta = (\{.*?\});\s*\n", html)
+    try:
+        for p in (json.loads(m.group(1)).get("products") or []) if m else []:
+            # 'L / Black' -> L; several variants -> every size
+            opts = [(v.get("public_title") or "").split(" / ")[0].strip() for v in p.get("variants") or []]
+            sizes[str(p.get("id"))] = (", ".join(dict.fromkeys(o for o in opts if o and len(o) <= 12)),
+                                       (p.get("variants") or [{}])[0].get("public_title") or "")
+    except ValueError:
+        return []
+    out = []
+    for l in parse_shopify_search(html, shop["base"], shop["platform"], key):
+        pid = l["id"].split("-", 1)[1]
+        p = products.get(pid) or {}
+        if p.get("available") is False:
+            continue
+        size, variant = sizes.get(pid, ("", ""))
+        if variant and l["title"].endswith(" - " + variant):
+            l["title"] = l["title"][:-len(variant) - 3]
+        tags = {str(t).lower() for t in p.get("tags") or []}
+        women, men = bool(tags & {"women", "womens", "ladies"}), bool(tags & {"men", "mens"})
+        l.update(image=_cdn_img(images.get(pid) or p.get("featured_image")) or l["image"], size=size,
+                 location=shop["location"], shipping=shop.get("shipping"), comp=False, listed_at=p.get("created_at") or "",
+                 gender="unisex" if women and men else "womens" if women else "mens" if men else "")
+        if shop["landed"]:
+            l.update(landed=shop["landed"], **{"import": True})
+        out.append(l)
+    return out
+
+
+def shopify_shop(key, params, query, timeout=25):
+    q = {"q": params.get("query") or query, "type": "product", "sort_by": "created-descending"}
+    url = SHOPIFY_SHOPS[key]["base"] + "/search?" + urllib.parse.urlencode(q)
+    return brand_filter(parse_shop(key, get(url, timeout=timeout, ttl=600).decode("utf-8", "ignore")), params)
+
+
+# ---------------------------------------------------------------- TreFac Style (Japan, trefac.jp)
+# Treasure Factory's used-fashion shop. Server-rendered list; robots.txt only disallows the login page.
+# The brand, item name and colour are in the photo's alt text: 'BRANDブランド）の古着「item name」｜colour'.
+def parse_trefac(html, rate):
+    out = []
+    for b in html.split('<li class="p-itemlist_item">')[1:]:
+        url = re.search(r'href="(https://www\.trefac\.jp/store/\d+/c(\d+)/)"', b)
+        img = re.search(r'<img src="(https://www\.trefac\.jp/image/item/[^"]+)"\s+alt="([^"]*)"', b)
+        yen = re.search(r'class="p-price2_\w+">\s*[￥¥]([\d,]+)', b)
+        if not (url and img and yen) or re.search(r"(?i)>\s*(?:sold ?out|売り切れ|売切れ?|完売)\s*<", b):
+            continue
+        alt = htmlmod.unescape(img.group(2))
+        name = re.search(r"^(.*?)）?の古着「(.*)」", alt)
+        if not name:
+            continue
+        brand = htmlmod.unescape((re.search(r'p-itemlist_brand">(.*?)</p>', b, re.S) or [None, ""])[1]).strip()
+        title = re.sub(r"\s+", " ", name.group(2)).strip()
+        if brand and brand.lower() not in title.lower():
+            title = f"{brand} {title}"
+        size = unicodedata.normalize("NFKC", htmlmod.unescape((re.search(r'p-itemlist_size">\s*サイズ[：:](.*?)</p>', b, re.S) or [None, ""])[1]))
+        size = re.sub(r"(?i)^\s*size\s*", "", size).strip()
+        sex = set(re.findall(r'p-itemlist_sex_item[^>]*>\s*(メンズ|レディース)', b))
+        y = int(yen.group(1).replace(",", ""))
+        out.append({
+            "platform": "TreFac Style", "id": f"trefac-{url.group(2)}", "title": title,
+            "price": round(y * rate, 2), "shipping": None, "currency": "USD", "condition": "Not specified",
+            "url": url.group(1), "image": re.sub(r"/w\d+/", "/w400/", img.group(1)), "seller": "TreFac Style",
+            "location": "Japan", "listed_at": "", "size": "" if "実寸" in size or len(size) > 12 else size,
+            "extra": f"JPY {y:,} · {name.group(1)}",
+            "gender": "unisex" if len(sex) == 2 else {"メンズ": "mens", "レディース": "womens"}.get(next(iter(sex), ""), ""),
+            "comp": False, "import": True, "landed": "jp",
+        })
+    return out
+
+
+def trefac(params, query, timeout=25):
+    q = (params.get("query") or query or "").strip()
+    if not q:
+        raise Blocked("TreFac Style needs search words")
+    url = "https://www.trefac.jp/store/tcpsb/?" + urllib.parse.urlencode({"srchword": q, "step": 1, "order": "new"})
+    return brand_filter(parse_trefac(get(url, timeout=timeout, ttl=600).decode("utf-8", "ignore"), fx_usd("JPY")), params)
+
+
 # ---------------------------------------------------------------- Rakuma (Rakuten flea market, fril.jp)
 # /s?query= is robots-allowed (sort/status/price filters are not, so we use the default
 # order). Server-rendered item boxes; JPY -> USD, landed cost like Yahoo JP (proxy).
@@ -633,17 +765,21 @@ def ebay(params, query, timeout=25):
 # ---------------------------------------------------------------- registry
 SOURCES = {"grailed": grailed, "poshmark": poshmark, "yahoojp": yahoojp, "ebay": ebay,
            "secondstreet": secondstreet, "rakuma": rakuma, "bunjang": bunjang, "vsp": vsp,
+           "trefac": trefac, **{k: functools.partial(shopify_shop, k) for k in SHOPIFY_SHOPS},
            # not used by the fashion watches, kept for later:
            "craigslist": craigslist, "reverb": reverb}
 
 # Sources a watch may use (form validation) and their display names / regions.
-FASHION_SOURCES = ("grailed", "poshmark", "yahoojp", "ebay", "secondstreet", "rakuma", "bunjang", "vsp")
+FASHION_SOURCES = ("grailed", "poshmark", "yahoojp", "ebay", "secondstreet", "rakuma", "bunjang", "vsp",
+                   "trefac", *SHOPIFY_SHOPS)
 LABELS = {"grailed": "Grailed", "poshmark": "Poshmark", "yahoojp": "Yahoo! Auctions JP", "ebay": "eBay",
           "secondstreet": "2nd Street USA", "rakuma": "Rakuma (JP)", "bunjang": "Bunjang Global (KR)",
-          "vsp": "VSP Consignment (CA)", "yahoojp_brand": "Yahoo JP (brand guess)"}
+          "vsp": "VSP Consignment (CA)", "yahoojp_brand": "Yahoo JP (brand guess)",
+          "trefac": "TreFac Style (JP)", **{k: s["label"] for k, s in SHOPIFY_SHOPS.items()}}
 # platform name stored on a listing -> region tag shown as a badge
 REGION = {"Grailed": "US", "Poshmark": "US", "eBay": "US", "2nd Street USA": "US", "Yahoo JP": "JP",
-          "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA"}
+          "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA",
+          "TreFac Style": "JP", **{s["platform"]: s["region"] for s in SHOPIFY_SHOPS.values()}}
 
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
@@ -654,6 +790,9 @@ STATUS = {
     "rakuma": ("live", "Rakuma (Rakuten flea market) /s?query= pages (robots-allowed; sort/status filters are disallowed so default order); JPY->USD; landed cost via a JP proxy; not a US comp."),
     "bunjang": ("live", "Bunjang Global (Korea's biggest resale app, official worldwide storefront) /search JSON-LD (robots-allowed, /api/ is not); USD; landed cost KR->US; not a US comp."),
     "vsp": ("live", "VSP Consignment (Calgary) Shopify search (robots-allowed), authenticated luxury consignment; USD presentment prices; landed cost CA->US; not a US comp."),
+    **{k: ("live", "Shopify search (robots-allowed): " + s["about"]) for k, s in SHOPIFY_SHOPS.items()},
+    "trefac": ("live", "TreFac Style (JP used-fashion chain) search list (robots-allowed); JPY->USD; landed cost via a JP proxy; not a US comp."),
+    "mineandyours": ("blocked", "Mine & Yours (CA) is on Shopify, but it answered HTTP 403 after a handful of slow requests (2026-12-28), so it is left alone."),
     "craigslist": ("live", "Search pages' static result list, any metro, any category (e.g. pta = auto parts)."),
     "reverb": ("live", "Public listings API, no key needed. Best for audio/music electronics."),
     "ebay": ("pending", "Official Browse API (free keys, 5,000 calls/day): US-located Buy It Now / Best Offer items in Clothing, Shoes & Accessories; US comp. Turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),
@@ -673,6 +812,4 @@ STATUS = {
     "thredup": ("blocked", "Cloudflare challenge on search."),
     "luxury_garage_sale": ("blocked", "HTTP 403 (robots.txt too)."),
     "shopgoodwill": ("blocked", "Listing pages are robots-disallowed; the search API is an undocumented app backend."),
-    "kindal": ("candidate", "Kindal (JP) Shopify works (brand collections /products.json) but prices are retail-shop level; next in line."),
-    "trefac": ("candidate", "TreFac Style (JP) search HTML works; next in line."),
 }
