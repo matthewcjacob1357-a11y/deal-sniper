@@ -158,8 +158,8 @@ IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
 FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction", "platform")
-PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("engine", "Authenticity Engine"),
-              ("new_watch", "+ Watch"), ("sources", "Sources"))
+PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("watches", "Watches"),
+              ("engine", "Engine"), ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
 def display_prefs():
@@ -254,7 +254,7 @@ def ctx():
         if request.endpoint == "index" and niche:
             out.append({"label": f"Category: {niche}", "href": href(niche=None)})
         if fc["platform"]:
-            out.append({"label": f"Store: {fc['platform']}", "href": href(platform=None)})
+            out.append({"label": f"Marketplace: {fc['platform']}", "href": href(platform=None)})
         if fc["gender"]:
             out.append({"label": facets.GENDER_LABELS[fc["gender"]] + (" (stated only)" if fc["strict"] else ""),
                         "href": href(gender=None, strict=None)})
@@ -301,7 +301,38 @@ def ldata(r):
         d["via"] = "email"
     if translate.is_translated(r):
         d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
+    m = r.get("math") if isinstance(r.get("math"), dict) else {}
+    if m.get("market") and isinstance(m.get("net_profit"), (int, float)):
+        d["profit"] = m["net_profit"]   # expected flip profit when saved (Saved shows it like the feed cards)
+    if r.get("watch_id") and r.get("id") and not r.get("live"):
+        d["deal"] = url_for("deal", wid=r["watch_id"], lid=r["id"])   # the listing's own deal page
     return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+
+
+@app.template_filter("landed")
+def landed(r):
+    """What the item really costs delivered: the flip math's total buy cost when scored (price + shipping in + import),
+    else price + the shipping estimate. None when there is no price."""
+    p = r.get("price")
+    if not isinstance(p, (int, float)):
+        return None
+    m = r.get("math") or {}
+    if m.get("market") and m.get("cost"):
+        return m["cost"]
+    q = r.get("ship") if isinstance(r.get("ship"), dict) else None
+    return round(p + float(q.get("total") or 0), 2) if q else p
+
+
+def best_today(deals, n=8, now=None):
+    """'Best deals today': the strongest profitable finds first seen in the last 24 h (or, on a quiet day, right now).
+    Returns (rows, label)."""
+    now = now or time.time()
+    good = [d for d in deals if (d.get("math") or {}).get("net_profit") and d["math"]["net_profit"] > 0 and (d.get("score") or 0) > 0]
+    good.sort(key=lambda d: -(d.get("score") or 0))
+    fresh = [d for d in good if (d.get("first_seen") or 0) >= now - 86400]
+    if len(fresh) >= 3:
+        return fresh[:n], "Best deals today"
+    return good[:n], "Best deals right now"
 
 
 @app.template_filter("endtime")
@@ -415,9 +446,39 @@ def index():
     with db.conn() as c:
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
         nf = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
-    return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
+    best, best_label = ([], "") if (chips_active(fc) or request.args.get("sort")) else best_today(deals)
+    return render_template("index.html", deals=deals, best=best, best_label=best_label, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
                            count=len(deals), qfix=facets.corrected(fc),
                            running=_running, nq=q, nf=nf)
+
+
+def chips_active(fc):
+    return facets.active(fc) or bool(request.args.get("niche"))
+
+
+@app.route("/watches")
+def watches():
+    """Every watch, with its last scan and how many leads it has right now."""
+    ws = db.get_watches()
+    with db.conn() as c:
+        counts = {r["watch_id"]: r["n"] for r in c.execute(
+            "SELECT l.watch_id, COUNT(*) AS n FROM listings l JOIN watches w ON w.id=l.watch_id "
+            "WHERE l.ok=1 AND l.score>0 AND l.last_seen >= w.last_scan - 3600 GROUP BY l.watch_id").fetchall()}
+    return render_template("watches.html", ws=ws, counts=counts, running=_running)
+
+
+@app.route("/deal/<int:wid>/<path:lid>")
+def deal(wid, lid):
+    """One listing on one page: photo, price + landed cost, flip math, authenticity signals and shipping."""
+    w = db.get_watch(wid) or abort(404)
+    with db.conn() as c:
+        r = c.execute("SELECT l.*, w.name AS watch, w.niche AS niche FROM listings l JOIN watches w ON w.id=l.watch_id "
+                      "WHERE l.watch_id=? AND l.id=?", (wid, lid)).fetchone() or abort(404)
+    scan.load_rows([r])
+    shipping.localize([r], country_pref(), {wid: w})
+    m = r.get("math") or {}
+    r["is_alert"] = bool(m.get("market")) and scoring.is_alert(m, w)
+    return render_template("deal.html", r=r, m=m, w=w, q=r.get("ship"), fee_label=scoring.FEES.get(m.get("sell_on") or "", {}).get("label"))
 
 
 @app.route("/ending-soon")

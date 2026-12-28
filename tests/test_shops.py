@@ -223,7 +223,7 @@ def test_store_filter_on_feed_watch_and_json(client):
     for path in ("/", f"/watch/{client.wid}"):
         html = client.get(path + "?platform=kindal").get_data(as_text=True)
         assert "x.example/Kindal/20" in html and "x.example/Marrkt" not in html and "x.example/Grailed" not in html
-        assert '<option value="Kindal" selected' in html and "Store: kindal" in html
+        assert '<option value="Kindal" selected' in html and "Marketplace: kindal" in html
         assert 'type="hidden" name="platform"' not in html                  # the menu itself carries it
     assert "Clear all" in client.get(f"/watch/{client.wid}?tab=flagged&platform=Kindal").get_data(as_text=True)
     for q in ("", "&q=leather"):

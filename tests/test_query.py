@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 
-from dealsniper import facets, query, search, sorting
+from dealsniper import authenticity, facets, filters, query, search, sorting
 from test_filters_and_search_sort import client, titles_html  # noqa: F401  (fixture + helper)
 
 CASES = [  # (text, query, matches?)
@@ -198,3 +198,38 @@ def test_lookalikes_never_top_the_cheapest_list(title, fake):
     lane = search.select_lane(cheap, search.plan_live({}, "rick owens geobasket") | {"text": "rick owens geobasket"}, 14, set())
     if fake:
         assert lane[0]["price"] == 300          # lookalikes don't use up the marketplace's slots either
+
+
+@pytest.mark.parametrize("title,brand,q,maker", [
+    ("新品☆adidas skateboarding アディダススケートボーディング BW ARMY ADV ジャーマントレーナー 黒xガム SIZE:US8.5(26.5cm).マルジェラ", "Maison Margiela", "margiela gat", "Adidas"),
+    ("ジャーマントレーナー　BW SPORT 27cm ドイツ軍 マルジェラ スニーカー ホワイト", "Maison Margiela", "margiela gat", "Army trainer"),
+    ("新品未使用GERMAN TRAINER REPRODUCTED EDITION MODEL41サイズ26/26.5cm ジャーマントレーナーマルジェラペイントジャーマン", "Maison Margiela", "margiela gat", "Army trainer"),
+    ("adidas マルジェラ ジャーマントレーナー", "Maison Margiela", "adidas margiela", ""),      # asked for
+    ("Reebok Maison Margiela Classic Leather Tabi", "Maison Margiela", "margiela", ""),            # real collaboration
+    ("adidas Rick Owens Mastodon Pro", "Rick Owens", "rick owens", ""),
+    ("Nike x Maison Margiela custom", "Maison Margiela", "margiela", ""),                          # says it is one
+    ("ナイキ×マルジェラ スニーカー", "Maison Margiela", "margiela", ""),
+    ("Maison Margiela◆22SS/ Replica espadrilles/ジャーマントレーナー/39.5", "Maison Margiela", "margiela gat", ""),
+    ("Maison Margiela reproduction of found sneakers", "Maison Margiela", "margiela gat", ""),
+    ("메종 마르지엘라 독일군 스니커즈", "Maison Margiela", "margiela gat", "")])
+def test_borrowed_brand_names(title, brand, q, maker):
+    assert filters.borrowed_brand(title, brand, q) == maker
+
+
+def test_borrowed_brand_ranks_below_dearer_real_ones():
+    rows = [item(1, "Yahoo JP", "adidas BW ARMY ジャーマントレーナー マルジェラ", 85), item(2, "Yahoo JP", "メゾンマルジェラ ジャーマントレーナー", 300)]
+    assert [r["price"] for r in search.rank_text(rows, "margiela gat")] == [300, 85]
+    assert [facets.match_tier(r, "margiela gat") > 0 for r in rows] == [False, True]
+
+
+def test_too_cheap_is_never_verified():
+    def verdict(price, platform="Bunjang", **kw):
+        l = {**item(1, platform, "릭오웬스 지오바스켓", price), "condition": "Not specified", "feat": {"phash": 1, "dhash": 1}, **kw}
+        return authenticity.assess([l], {"retail": 1300}, market=457)[l["id"]]
+    v = verdict(40)
+    assert v["verdict"] == authenticity.REVIEW and "Too cheap to trust" in [r["label"] for r in v["reasons"]]
+    assert not authenticity.comp_eligible(v)
+    assert verdict(180)["verdict"] == authenticity.VERIFIED
+    assert verdict(40, condition="Flawed")["verdict"] == authenticity.VERIFIED          # thrift steals stay possible
+    assert verdict(40, platform="2nd Street USA")["verdict"] == authenticity.VERIFIED   # store checks what it sells
+    assert verdict(130, condition="New")["verdict"] == authenticity.REVIEW              # never pushed into quarantine by this
