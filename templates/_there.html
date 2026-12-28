@@ -1,0 +1,2 @@
+{# "Search there too": needs `there` (from there_links). Buttons that open this search on marketplaces we can't scan. #}
+{% if there %}<div class="therebar"><span class="mut">Also search on:</span>{% for t in there %}<a class="btn sec there" data-there="{{ t.key }}" href="{{ t.url }}" target="_blank" rel="noopener noreferrer" title="Search {{ t.name }} for “{{ t.query }}” in a new tab">{{ t.name }} <span aria-hidden="true">↗</span></a>{% endfor %}<span class="mut">Not scanned by Deal Sniper, so check authenticity and price yourself.</span></div>{% endif %}
