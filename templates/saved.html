@@ -2,14 +2,14 @@
 <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><b style="font-size:18px">♥ Saved listings</b><br>
 <span class="mut">Kept in this browser only (nothing is sent to the server). Collect deals from the feed, watches and image search, then compare them here.</span></div>
 <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="f-q"><label for="sv-q">Filter saved <span class="mut">(press /)</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
-<div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:150px"><option value="">Newest saved</option><option value="ends">Ending soon</option></select></div>
+<div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:150px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label style="margin:0 0 8px" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc" style="width:auto"> live auctions only</label>
 <button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
 <div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
 <div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
 <div class="card v-table" id="sv-tbl" style="padding:0 14px"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
-<script>
+{% include "_qmatch.html" %}<script>
 (function(){
 var $=function(i){return document.getElementById(i)},gal=$('sv-gal'),rows=$('sv-rows');
 function web(u){return /^https?:\/\//i.test(u||'')}
@@ -40,11 +40,12 @@ function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('
  var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
  var tp_=el('td');tp_.appendChild(price(null,l));tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
  var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.style.padding='3px 10px';rm.style.fontSize='12px';t4.appendChild(rm);tr.appendChild(t4);return tr}
-function render(){var all=window.DS.load(),terms=$('sv-q').value.toLowerCase().split(/\s+/).filter(Boolean),auc=$('sv-auc').checked,list=all.filter(function(l){var tx=((l.title||'')+' '+(l.en||'')+' '+(l.platform||'')).toLowerCase();return (!auc||live(l))&&terms.every(function(t){return tx.indexOf(t)>-1})});
+function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){return (l.title||'')+' '+(l.en||'')+' '+(l.platform||'')},auc=$('sv-auc').checked,fix=q?QM.correct(q,all.map(hay)):null,list=all.filter(function(l){return (!auc||live(l))&&QM.matches(hay(l),fix||q)});
  if($('sv-sort').value==='ends')list=list.map(function(l,i){return[l,i]}).sort(function(a,b){var x=live(a[0])?secsLeft(a[0]):null,y=live(b[0])?secsLeft(b[0]):null;
   if(x===null&&y===null)return a[1]-b[1];if(x===null)return 1;if(y===null)return -1;return x-y||a[1]-b[1]}).map(function(p){return p[0]});
+ else if(q.trim()||$('sv-sort').value==='price')list=list.slice().sort(function(a,b){return(a.price==null?1/0:a.price)-(b.price==null?1/0:b.price)||0});   /* a text search puts low prices first, as on the feed */
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
- $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s');
+ $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s')+(fix?' for “'+fix+'”':'');
  ship(list);
  $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
  gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}

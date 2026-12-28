@@ -370,7 +370,7 @@ def search_app(client, monkeypatch):
 
 def result_rows(html):
     return re.findall(r'<tr class="res" data-sim="([\d.]+)" data-price="([\d.]*)" data-auth="([\d.]*)" data-platform="([^"]*)" '
-                      r'data-endsat="\d*" data-auc="[01]" data-gender="([^"]*)" data-size="([^"]*)" data-i="(\d+)">', html)
+                      r'data-endsat="\d*" data-auc="[01]" data-gender="([^"]*)" data-size="([^"]*)" data-i="(\d+)"[^>]*>', html)
 
 
 def test_search_page_has_controls_and_data_attributes(search_app):

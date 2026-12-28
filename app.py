@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -158,7 +158,7 @@ IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
 FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction")
-PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Visual search"), ("engine", "Authenticity Engine"),
+PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("engine", "Authenticity Engine"),
               ("new_watch", "+ Watch"), ("sources", "Sources"))
 
 
@@ -261,7 +261,7 @@ def ctx():
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
-            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config(), "csrf_token": csrf_token()}
+            "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config(), "query_js": query.js_config(), "sorted_by": sorting.parse(request.args)[0], "csrf_token": csrf_token()}
 
 
 @app.template_filter("ldata")
@@ -375,7 +375,7 @@ def logout():
 def index():
     niche = request.args.get("niche")
     fc = facets.parse_args(request.args)
-    deals = scan.top_deals(None, limit=400 if facets.active(fc) else 150)
+    deals = scan.search_deals(fc) if fc["q"] else scan.top_deals(None, limit=400 if facets.active(fc) else 150)
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
@@ -383,8 +383,12 @@ def index():
     platform = request.args.get("platform")
     if platform:
         deals = [d for d in deals if d["platform"] == platform]
-    deals = facets.apply(deals, fc)[:150]
+    deals = facets.apply(deals, fc)
+    if not fc["q"]:
+        deals = deals[:150]
     shipping.localize(deals, country_pref(), watches)   # landed cost + flip math for the visitor's country
+    if fc["q"]:
+        deals = sorting.cheapest_match(deals)[:150]
     sort, sdir = sorting.parse(request.args)
     deals = sorting.sort_rows(deals, sort, sdir)
     for d in deals:
@@ -393,7 +397,7 @@ def index():
         q = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.QUARANTINE,)).fetchone()["n"]
         nf = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
     return render_template("index.html", deals=deals, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
-                           platforms=platforms, platform=platform, count=len(deals),
+                           platforms=platforms, platform=platform, count=len(deals), qfix=facets.corrected(fc),
                            running=_running, nq=q, nf=nf)
 
 
@@ -415,17 +419,20 @@ def watch(wid):
         base = scoring.baseline(scoring.comp_pool(db.comp_rows(c, wid), w), w.get("ask_to_sale"))
         refs = c.execute("SELECT id, source, image_url FROM refs WHERE watch_id=? ORDER BY id", (wid,)).fetchall()
     scan.load_rows(rows)   # math / reasons / auction JSON + auction time left
-    rows = facets.apply(rows, facets.parse_args(request.args))   # gender / size / q / price / auctions only (both tabs)
+    fc = facets.parse_args(request.args)
+    rows = facets.apply(rows, fc)   # gender / size / q / price / auctions only (both tabs)
     shipping.localize(rows, country_pref(), {wid: w})
     good = [r for r in rows if r["verdict"] in authenticity.COMP_OK]
     bad = [r for r in rows if r["verdict"] not in authenticity.COMP_OK]
     bad.sort(key=lambda r: (r["verdict"] != authenticity.QUARANTINE, r["auth_score"] or 0))
+    if fc["q"]:
+        good, bad = sorting.cheapest_match(good), sorting.cheapest_match(bad)
     sort, sdir = sorting.parse(request.args)
     good = sorting.sort_rows(good, sort, sdir)
     bad = sorting.sort_rows(bad, sort, sdir)
     w["status"] = json.loads(w.get("last_status") or "{}")
     return render_template("watch.html", w=w, rows=good if tab == "deals" else bad, tab=tab, count=len(good) if tab == "deals" else len(bad), base=base, sort=sort, sdir=sdir,
-                           running=_running, refs=refs, n_good=len(good), n_bad=len(bad), can_mutate=owns_watch(w))
+                           running=_running, qfix=facets.corrected(fc), refs=refs, n_good=len(good), n_bad=len(bad), can_mutate=owns_watch(w))
 
 
 def _form_to_watch(f):
@@ -672,12 +679,15 @@ def visual_search():
             finally:
                 memory.search_finished()
                 memory.trim()
-    return render_template("search.html", form=request.form, **v)
+    # GET ?hint= only fills the box (the feed links here); a live search always starts from the visitor's own click
+    return render_template("search.html", form=request.form if request.method == "POST" else request.args, **v)
 
 
 def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
     import base64
     data = up.read() if up and up.filename else None
+    if not data and not (form.get("image_url") or "").strip():
+        return run_text_search(form, live, f or facets.parse_args({}), sort, sdir)
     qf, product, img_url = search.resolve_query(upload=data, url=form.get("image_url"))
     data = None   # drop the raw upload (up to 7 MB) before the live search allocates more
     show_fakes = bool(form.get("show_fakes"))
@@ -703,13 +713,29 @@ def run_visual_search(form, up, live, f=None, sort="sim", sdir="desc"):
         out["results"] = indexed
         if live:
             out["err"] = "Couldn't tell what the item is; add a brand or keyword hint (e.g. 'Stone Island jacket') for a live search."
-    translate.annotate(out["results"], timeout=4)   # the (<= 30) ranked results shown: one batched request, cache first
-    auctions.annotate(out["results"])
-    shipping.annotate(out["results"], country_pref())
-    out["results"] = sorting.sort_search(facets.annotate(out["results"]), sort, sdir)
+    out["results"] = finish_results(out["results"], sort, sdir)
     token = search.save_search_ref(qf, img_url)
     out["prefill"] = search.watch_prefill(plan, product, token)
     return out
+
+
+def finish_results(rows, sort, sdir):
+    """What every result list needs before it is shown: English titles, auction time left, shipping, gender / size, order."""
+    translate.annotate(rows, timeout=4)   # the ranked results shown: one batched request, cache first
+    auctions.annotate(rows)
+    shipping.annotate(rows, country_pref())
+    return sorting.sort_search(facets.annotate(rows), sort, sdir)
+
+
+def run_text_search(form, live, f, sort, sdir):
+    """/search without a photo: the typed words against the marketplaces and the stored listings."""
+    text, fixed = search.fix_text(form.get("hint"))
+    out = search.text_search(text, f, live, bool(form.get("show_fakes")), country=country_pref())
+    out["results"] = finish_results(out["results"], sort, sdir)
+    app.logger.info("typed search %s: %s", out["plan"].get("q_en"), out["info"])
+    return {**out, "qfix": fixed, "text_only": True, "mode": "words in the title",
+            "n_indexed": sum(1 for r in out["results"] if not r.get("live")),
+            "prefill": search.watch_prefill(out["plan"])}
 
 
 @app.post("/api/search")
@@ -738,27 +764,35 @@ def api_search():
 
 def _api_search(j, live):
     up = request.files.get("photo")
-    qf, product, _ = search.resolve_query(upload=up.read() if up and up.filename else None,
-                                          url=request.form.get("image_url") or j.get("image_url"))
+    data, url = up.read() if up and up.filename else None, request.form.get("image_url") or j.get("image_url")
+    hint = str(request.form.get("hint") or j.get("hint") or "")
+    typed, fixed = not data and not url and bool(hint.strip()), None
     k = min(30, request.args.get("k", 12, type=int))
-    tags = tagger.tag(qf.get("emb"))
-    plan = search.plan_live(tags, request.form.get("hint") or j.get("hint") or "", product)
     f = facets.parse_args({**{k: j.get(k) for k in FACET_KEYS if j.get(k) is not None},
                            **request.values.to_dict()})
     sort, sdir = sorting.parse_search({"sort": request.values.get("sort") or j.get("sort"),
                                        "dir": request.values.get("dir") or j.get("dir")})
-    plan["facets"] = f if facets.active(f) else None
-    icands = search.indexed_candidates()
-    if facets.active(f):
-        icands = [c for c in icands if facets.row_ok(c, f)]
-    res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
-    if live and plan["queries"]:
-        cands, info = search.live_candidates(qf, plan)
-        res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
-                                   brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
+    country = shipping.norm_country(request.values.get("country") or j.get("country") or country_pref())
+    if typed:
+        text, fixed = search.fix_text(hint)
+        out = search.text_search(text, f, live, k=k, country=country)
+        res, plan, info, tags, mode = out["results"], out["plan"], out["info"], None, "text"
+    else:
+        qf, product, _ = search.resolve_query(upload=data, url=url)
+        tags = tagger.tag(qf.get("emb"))
+        plan = search.plan_live(tags, hint, product)
+        plan["facets"] = f if facets.active(f) else None
+        icands = search.indexed_candidates()
+        if facets.active(f):
+            icands = [c for c in icands if facets.row_ok(c, f)]
+        res, info = (search.rank_live(qf, icands, plan, k=k, show_fakes=True) if plan.get("category") else search.rank(qf, icands, k=k)), None
+        if live and plan["queries"]:
+            cands, info = search.live_candidates(qf, plan)
+            res = search.merge_results(res, search.rank_live(qf, cands, plan), k=k, need_category=bool(plan.get("category")),
+                                       brand=plan["brand"] if plan.get("brand_source") in ("hint", "product page") else None)
+        mode = "clip" if qf.get("emb") is not None else "hash+color"
     translate.annotate(res, timeout=4)
     auctions.annotate(res)
-    country = shipping.norm_country(request.values.get("country") or j.get("country") or country_pref())
     shipping.annotate(res, country)
     for r in res:
         r["ship"] = shipping.summary(r["ship"])
@@ -770,7 +804,7 @@ def _api_search(j, live):
         d = {k_: r.get(k_) for k_ in keep}
         d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
         results.append(d)
-    return jsonify({"mode": "clip" if qf.get("emb") is not None else "hash+color", "detected": tags,
+    return jsonify({"mode": mode, "detected": tags, "q_corrected": fixed,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
                     "count": len(res), "ship_country": country,
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
@@ -845,13 +879,18 @@ def feed():
     f = facets.parse_args(request.args)
     limit = min(100, request.args.get("limit", 50, type=int))
     platform = request.args.get("platform") or None
-    rows = scan.top_deals(request.args.get("watch", type=int), limit=400 if (facets.active(f) or platform) else limit,
-                          min_score=request.args.get("min_score", 0, type=float))
+    wid, min_score = request.args.get("watch", type=int), request.args.get("min_score", 0, type=float)
+    rows = scan.search_deals(f, wid, min_score=min_score) if f["q"] else \
+        scan.top_deals(wid, limit=400 if (facets.active(f) or platform) else limit, min_score=min_score)
     if platform:
         rows = [r for r in rows if (r.get("platform") or "").lower() == platform.lower().replace("+", " ")]
-    rows = facets.apply(rows, f)[:limit]
+    rows = facets.apply(rows, f)
+    if not f["q"]:
+        rows = rows[:limit]
     country = country_pref()
     shipping.localize(rows, country, {w["id"]: w for w in db.get_watches()})
+    if f["q"]:
+        rows = sorting.cheapest_match(rows)[:limit]
     for r in rows:
         r["ship"] = shipping.summary(r["ship"])
     sort, sdir = sorting.parse(request.args)
@@ -865,7 +904,7 @@ def feed():
         d["url"], d["image"] = safe_http_url(d.get("url")), safe_http_url(d.get("image"))
         deals.append(d)
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
-                    "filters": _filters_json(f), "ship_country": country,
+                    "filters": _filters_json(f), "q_corrected": facets.corrected(f), "ship_country": country,
                     "deals": deals})
 
 

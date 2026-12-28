@@ -1,6 +1,6 @@
 <form method="get" class="facets" action="{{ request.path }}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:8px">
 {% for k, v in keep_args() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-<div class="f-q"><label for="f-q">Search <span class="mut">(title, brand, seller · press /)</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="e.g. stone island, leather" maxlength="80" data-qsearch autocomplete="off"></div>
+<div class="f-q"><label for="f-q" title="Tips: -word leaves something out, &quot;exact phrase&quot;, jacket OR coat">Search <span class="mut">(-word leaves out · press /)</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="e.g. stone island, leather" maxlength="80" data-qsearch autocomplete="off"></div>
 <div><label for="f-min">Min $</label><input id="f-min" name="min_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.min_price|num }}" placeholder="0" style="width:96px"></div>
 <div><label for="f-max">Max $</label><input id="f-max" name="max_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.max_price|num }}" placeholder="any" style="width:96px"></div>
 <div><label for="f-gender">Gender</label><select id="f-gender" name="gender" style="width:130px"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if fc.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>

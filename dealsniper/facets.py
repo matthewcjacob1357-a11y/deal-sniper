@@ -10,6 +10,8 @@
 import re, time
 from urllib.parse import urlparse
 
+from . import query
+
 GENDERS = ("mens", "womens", "unisex")
 GENDER_LABELS = {"": "All", "mens": "Men's", "womens": "Women's", "unisex": "Unisex"}
 
@@ -525,8 +527,26 @@ def haystack(l):
 
 
 def q_ok(text, q):
-    """Every word of the quick search must appear (substring, case-insensitive) in `text` (already lower-cased)."""
-    return all(t in text for t in (q or "").lower().split())
+    """The quick search (words, synonyms, -exclude, "phrase", OR) matches `text`. See query.py."""
+    return query.matches(text, q)
+
+
+def fix_q(f, texts=()):
+    """Fix misspelt words that match none of `texts`: sets f['q_used'] (what is searched) and returns f."""
+    if f.get("q") and "q_used" not in f:
+        f["q_used"] = query.correct(f["q"], texts) or f["q"]
+    return f
+
+
+def corrected(f):
+    """The corrected search text when it differs from what was typed, else None."""
+    return f["q_used"] if f.get("q_used") and f["q_used"] != f.get("q") else None
+
+
+def match_tier(l, q):
+    """How good a match the listing is (query.score tiers: 2 = the real thing, 1 = loose)."""
+    return query.score(q, " ".join(str(l.get(k) or "") for k in ("title", "title_en", "brand")),
+                       f"{l.get('seller') or ''} {l.get('platform') or ''}")[2]
 
 
 def price_ok(price, lo, hi):
@@ -550,7 +570,7 @@ def is_live_auction(l):
 def row_ok(l, f):
     if f.get("auction") and not is_live_auction(l):
         return False
-    if f.get("q") and not q_ok(haystack(l), f["q"]):
+    if f.get("q") and not q_ok(haystack(l), f.get("q_used") or f["q"]):
         return False
     if not price_ok(l.get("price"), f.get("min_price"), f.get("max_price")):
         return False
@@ -575,8 +595,15 @@ def annotate(rows):
 
 
 def apply(rows, f):
+    """Annotate + filter. With search words, misspellings are fixed and rows get `tier` (see sorting.cheapest_match)."""
     rows = annotate(list(rows))
-    return [r for r in rows if row_ok(r, f)] if active(f) else rows
+    if f.get("q"):
+        fix_q(f, [r["q_attr"] for r in rows])
+    rows = [r for r in rows if row_ok(r, f)] if active(f) else rows
+    if f.get("q"):
+        for r in rows:
+            r["tier"] = match_tier(r, f["q_used"])
+    return rows
 
 
 def carry(f):

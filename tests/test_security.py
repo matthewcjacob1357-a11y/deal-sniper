@@ -193,6 +193,7 @@ def test_global_anonymous_scan_and_live_search_caps(client, monkeypatch):
     again = c.post(f"/watch/{wid}/scan")
     assert again.status_code == 302
     assert b"scan limit for this hour" in c.get(f"/watch/{wid}").data
+    monkeypatch.setattr(A.search, "text_live", lambda plan: ([], {"status": {}, "embedded": 0, "t_total": 0}))   # no network
     first = c.post("/search", data={"mode": "live", "hint": "margiela"})
     assert first.status_code == 200
     second = c.post("/search", data={"mode": "live", "hint": "margiela"})

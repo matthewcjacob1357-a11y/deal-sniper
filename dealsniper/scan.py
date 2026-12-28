@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, auctions, authenticity, db, facets, filters, images, memory, scoring, sources, translate, vision
+from . import alerts, auctions, authenticity, db, facets, filters, images, memory, scoring, sorting, sources, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -257,17 +257,51 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
             "new_deals": [(l["title"], l["price"], m, why) for l, m, why, v in new_deals], "alerts_sent": sent}
 
 
-def top_deals(wid=None, limit=50, min_score=0):
+TEXT_ROWS = 20000     # most listings one text search looks through (titles only, highest score first)
+
+
+def search_deals(f, wid=None, limit=400, min_score=0):
+    """top_deals for a text search: looks through every scored deal, not just the best `limit`, reading only the text
+    columns, then loads the full rows of the matches. Fixes misspellings in f (facets.fix_q)."""
+    sql = ("SELECT l.watch_id, l.id, l.title, l.title_en, l.seller, l.platform, l.price FROM listings l JOIN watches w ON w.id=l.watch_id "
+           "WHERE l.ok=1 AND l.score>?" + (" AND l.watch_id=?" if wid else "") +
+           " AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?")
+    with db.conn() as c:
+        rows = c.execute(sql, [min_score, *([wid] if wid else []), TEXT_ROWS]).fetchall()
+    return top_deals(wid, limit, min_score, only=match_ids(rows, f, limit))
+
+
+def match_ids(rows, f, limit):
+    """{(watch_id, id)} of the `limit` best rows (good matches, then lowest price) for the search text in f."""
+    texts = [facets.haystack(r) for r in rows]
+    facets.fix_q(f, texts)
+    hits = [r for r, t in zip(rows, texts) if facets.q_ok(t, f["q_used"])]
+    if len(hits) > limit:
+        hits = sorting.cheapest_match([{**r, "tier": facets.match_tier(r, f["q_used"])} for r in hits])
+    return {(r["watch_id"], r["id"]) for r in hits[:limit]}
+
+
+def top_deals(wid=None, limit=50, min_score=0, only=None):
+    """Best scored current deals. only = {(watch_id, id)} restricts it to those listings."""
+    if only is not None and not only:
+        return []
     q = ("SELECT l.*, w.name AS watch, w.niche AS niche FROM listings l JOIN watches w ON w.id=l.watch_id "
          "WHERE l.ok=1 AND l.score>?")
     args = [min_score]
     if wid:
         q += " AND l.watch_id=?"
         args.append(wid)
+    if only is not None:
+        ids = sorted({i for _, i in only})
+        q += f" AND l.id IN ({','.join('?' * len(ids))})"
+        args += ids
+        limit = TEXT_ROWS     # the same listing can sit in several watches; the pairs are checked below
     q += " AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?"
     args.append(limit)
     with db.conn() as c:
         rows = c.execute(q, args).fetchall()
+    if only is not None:
+        rows = [r for r in rows if (r["watch_id"], r["id"]) in only]
     return load_rows(rows)
 
 

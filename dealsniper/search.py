@@ -2,6 +2,8 @@
 
 Two layers:
 * indexed: every listing the watches have analysed in the last 30 days (instant);
+* typed search (no photo): the same marketplaces and stored listings, ranked by how well the title matches the words
+  (query.py); no photo is downloaded and CLIP is never loaded;
 * live marketplace search (any clothing item): the photo is zero-shot tagged with
   precomputed CLIP text embeddings (tagger), an optional brand/keyword hint overrides the
   tags, and Grailed / Poshmark / Yahoo! Auctions Japan / 2nd Street USA / Rakuma / Bunjang
@@ -13,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import auctions, db, facets, filters, images, memory, product_import as pi, tagger, taxonomy, translate, vision
+from . import auctions, authenticity, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES, ebay_enabled
 
@@ -138,7 +140,7 @@ def plan_live(tags=None, hint="", product=None):
     """Decide what to search for. Text (hint / product page) beats the photo tags.
     Returns {brand, brand_info, brand_source, category, color, keywords, queries, detected, suggest}."""
     tags = tags or {}
-    hint = (hint or "").strip()[:80]
+    hint = query.plain((hint or "").strip()[:80])     # -exclusions and operators only rank / filter results
     text = " ".join(x for x in (hint, (product or {}).get("name") or "") if x)
     brand_name, brand_src = None, None
     if hint and taxonomy.find_brand(hint):
@@ -159,6 +161,8 @@ def plan_live(tags=None, hint="", product=None):
     kw = taxonomy.norm(hint)
     if info:
         for a in [info["brand"]] + list(taxonomy.BRANDS.get(info["brand"], ([],))[0]):
+            if a in taxonomy.MODEL_ALIASES:      # 'geobasket' means Rick Owens, but the word still has to be searched
+                continue
             kw = re.sub(r"(?<!\w)" + re.escape(taxonomy.norm(a)) + r"(?!\w)", " ", kw)
     kw = re.sub(r"\s+", " ", kw).strip()
     en_cat = cdef[1] if cdef else ""
@@ -169,6 +173,8 @@ def plan_live(tags=None, hint="", product=None):
     kw_jp = kw
     for w in (en_cat.split() if cdef else []):
         kw_jp = re.sub(r"(?<!\w)" + re.escape(w) + r"s?(?!\w)", " ", kw_jp)
+    for w, jp in query.MODELS_JP.items():
+        kw_jp = re.sub(r"(?<!\w)" + re.escape(w) + r"(?!\w)", jp, kw_jp)
     kw_jp = re.sub(r"\s+", " ", kw_jp).strip()
     jp_parts = [(info or {}).get("jp") or "", kw_jp, cdef[2] if cdef else ""]
     if not info and col_jp:
@@ -255,6 +261,8 @@ def select_lane(items, plan, quota, seen):
         seen.add(l["id"])
         lane.append(l)
     lane.sort(key=lambda l: -_kw_overlap(l["title"], words))   # stable: newest first within ties
+    if plan.get("text"):      # typed search: this source's good matches, cheapest first
+        lane = sorting.cheapest_match([{**l, "tier": facets.match_tier(l, plan["text"])} for l in lane])
     return lane[:quota]
 
 
@@ -362,6 +370,77 @@ def rank_live(qf, cands, plan, k=24, show_fakes=False):
         res.append({**{k_: v for k_, v in c.items() if k_ != "emb"}, "sim": round(min(1.0, s + bonus), 4), "parts": parts})
     res.sort(key=lambda r: -r["sim"])
     return res[:k]
+
+
+# ------------------------------------------------------------------ typed search (no photo)
+TEXT_LIVE_MAX = 112      # listings kept from a typed live search (no thumbnails are fetched, so more than LIVE_MAX)
+TEXT_K = 48              # results shown
+_NO_PHOTO = {"emb": None, "phash": None, "dhash": None, "color": None}
+
+
+def fix_text(hint):
+    """(text to search, corrected text or None): misspelt brands and garments fixed before asking the marketplaces."""
+    hint = re.sub(r"\s+", " ", str(hint or "")).strip()[:80]
+    if not query.plain(hint).strip():
+        raise SearchError("Type what you're looking for, e.g. 'Rick Owens geobasket', or add a photo.")
+    fixed = query.correct(hint)
+    return fixed or hint, fixed
+
+
+def text_live(plan):
+    """Listings from every marketplace for a typed search. Same locks, time budget and noise filter as photo search."""
+    return live_candidates(None, plan, feat=lambda url: _NO_PHOTO, limit=TEXT_LIVE_MAX)
+
+
+def text_indexed(text, days=30, include_quarantined=False, limit=TEXT_K):
+    """Stored listings (all watches) that match every word."""
+    skip = [authenticity.NOISE] + ([] if include_quarantined else [authenticity.QUARANTINE])
+    with db.conn() as c:
+        rows = c.execute("SELECT watch_id, id, title, title_en, seller, platform, price FROM listings WHERE last_seen >= ? "
+                         f"AND COALESCE(verdict,'') NOT IN ({','.join('?' * len(skip))}) ORDER BY COALESCE(score,-1) DESC LIMIT ?",
+                         (time.time() - days * 86400, *skip, scan.TEXT_ROWS)).fetchall()
+        only = scan.match_ids(rows, {"q": text, "q_used": text}, limit)
+        if not only:
+            return []
+        ids = sorted({i for _, i in only})
+        rows = c.execute("SELECT watch_id, id, platform, title, price, condition, size, url, image, seller, verdict, auth_score, "
+                         f"reasons, score, gender, title_en, auction FROM listings WHERE id IN ({','.join('?' * len(ids))}) "
+                         "ORDER BY COALESCE(score,-1) DESC", ids).fetchall()
+    return scan.load_rows([r for r in rows if (r["watch_id"], r["id"]) in only])
+
+
+def rank_text(rows, text, k=TEXT_K, fill=10):
+    """Listings that match every word, lowest delivered price first within each match tier. Only when fewer than `fill` do, add the ones that match at least half."""
+    full, part, seen = [], [], set()
+    for r in rows:
+        s, share, tier = query.score(text, " ".join(str(r.get(x) or "") for x in ("title", "title_en", "brand")),
+                                         f"{r.get('seller') or ''} {r.get('platform') or ''}")
+        key = r.get("url") or r["id"]
+        if tier < 0 or key in seen or share < 0.5:
+            continue
+        seen.add(key)
+        (full if share == 1 else part).append({**{k_: v for k_, v in r.items() if k_ != "emb"}, "sim": s, "parts": {"words": s},
+                                               "tier": tier, "best": tier * 1e6 - (sorting.door_price(r) or 0)})
+    full = sorting.cheapest_match(full)
+    part.sort(key=lambda r: (-r["sim"], sorting.door_price(r) or 0))
+    return (full + sorting.cheapest_match(part[:max(0, fill - len(full))]))[:k]
+
+
+def text_search(text, f=None, live=True, show_fakes=False, k=TEXT_K, country=None):
+    """-> {plan, results, live, info}: a typed search over the marketplaces and / or the stored listings."""
+    plan = {**plan_live({}, text), "text": text}
+    plan["facets"] = f if f and facets.active(f) else None
+    rows = [r for r in text_indexed(text, include_quarantined=show_fakes) if not plan["facets"] or facets.row_ok(r, plan["facets"])]
+    found, info = None, None
+    if live and plan["queries"]:
+        found, info = text_live(plan)
+        found = [c for c in found if show_fakes or not c["fake_words"]]
+        for c in found:
+            if plan["brand"] and c["platform"] in ("Grailed", "Poshmark"):   # came from the brand's own page
+                c["brand"] = plan["brand"]
+    rows += found or []
+    shipping.annotate(rows, country)
+    return {"plan": plan, "results": rank_text(rows, text, k), "info": info, "live": found}
 
 
 def brand_terms(brand):
