@@ -303,10 +303,18 @@ _JP_ZONE = {"CN": 1, "KR": 1, "TW": 1, "HK": 2, "SG": 2, "US": 4, "BR": 5, "ZZ":
 # Korea Post: nearest country with a published table
 _KR_AS = {"NZ": "AU", "SG": "HK", "TW": "HK", "MX": "US", "BR": "US", "ZZ": "US", "IT": "FR", "NL": "DE", "BE": "FR",
           "IE": "GB", "AT": "DE", "SE": "DE", "DK": "DE", "FI": "DE", "PT": "ES", "PL": "DE"}
-ORIGIN = {"Yahoo JP": "jp", "Rakuma": "jp", "Bunjang": "kr", "VSP": "ca"}
-ORIGIN_COUNTRY = {"jp": "JP", "kr": "KR", "ca": "CA", "us": "US"}
+ORIGIN = {"Yahoo JP": "jp", "Rakuma": "jp", "Bunjang": "kr", "VSP": "ca",
+          "eBay UK": "gb", "eBay DE": "de", "eBay FR": "fr", "eBay IT": "it"}
+ORIGIN_COUNTRY = {"jp": "JP", "kr": "KR", "ca": "CA", "us": "US", "gb": "GB", "de": "DE", "fr": "FR", "it": "IT"}
 ROUTE_LABEL = {"jp": "Buyee proxy + Japan Post EMS", "kr": "Bunjang warehouse partner + Korea Post",
-               "ca": "VSP Consignment direct", "us": "US domestic"}
+               "ca": "VSP Consignment direct", "us": "US domestic",
+               "gb": "eBay UK seller ships direct", "de": "eBay Germany seller ships direct",
+               "fr": "eBay France seller ships direct", "it": "eBay Italy seller ships direct"}
+# eBay international sellers quote their own shipping to the US (listing['shipping'], USD). For other destinations,
+# or when no price is stated, a tracked international parcel from the UK/EU is estimated by packed weight.
+SELLER_SHIPS = {"gb", "de", "fr", "it"}
+EUROPE_PARCEL = (22.0, 13.0)      # USD: base + per kg, tracked international (Royal Mail / DHL Paket / La Poste)
+EUROPE_INTRA = (12.0, 6.0)        # within the EU, or UK<->EU without customs detail
 
 
 def norm_country(c):
@@ -323,7 +331,7 @@ def country_options():
 
 
 def origin_of(listing):
-    if listing.get("landed") in ("jp", "kr", "ca"):
+    if listing.get("landed") in ORIGIN_COUNTRY and listing.get("landed") != "us":
         return listing["landed"]
     o = ORIGIN.get(listing.get("platform") or "")
     if o:
@@ -414,13 +422,26 @@ def quote(listing, country=None, watch=None, niche=None, on=None):
                 intl, method = _interp(EMS_KR.get(to, EMS_KR["US"]), kg) * krw, f"Korea Post EMS, {kg:g} kg"
         else:
             method = "domestic (Korea)"
+    elif origin in SELLER_SHIPS:
+        home = ORIGIN_COUNTRY[origin]
+        stated = listing.get("shipping")
+        if dest_home:
+            method = f"domestic ({COUNTRIES[home][0]})"
+        elif country == "US" and stated is not None:
+            intl, method = float(stated), "seller's stated shipping to the US"
+        else:
+            base, per = EUROPE_INTRA if (home in EU or home == "GB") and (country in EU or country == "GB") \
+                else EUROPE_PARCEL
+            intl = base + per * chargeable / 1000
+            method = "estimated tracked parcel"
     else:   # ca
         intl = CA_FLAT.get(country, CA_FLAT_OTHER)
         method = "VSP flat rate"
     override = False
     if ship_override and country == "US" and not dest_home:
         intl, override, method = float(ship_override), True, "watch's shipping override"
-    d, t, h = (0.0, 0.0, 0.0) if dest_home else import_charges(
+    intra_eu = ORIGIN_COUNTRY[origin] in EU and country in EU    # EU single market: no customs
+    d, t, h = (0.0, 0.0, 0.0) if dest_home or intra_eu else import_charges(
         price, intl, country, watch.get("import_duty") if country == "US" else None)
     total = domestic + fees + intl + d + t + h
     return dict(p, origin=origin, country=country, route=ROUTE_LABEL[origin], method=method, chargeable_g=chargeable,

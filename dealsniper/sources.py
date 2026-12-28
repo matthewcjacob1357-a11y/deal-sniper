@@ -306,7 +306,7 @@ def yahoojp_closed(query, timeout=25):
 
 # ---------------------------------------------------------------- shared FX for imports
 _FX = {}
-_FX_FALLBACK = {"JPY": 0.0064, "KRW": 0.00068, "CAD": 0.71, "GBP": 1.27, "EUR": 1.08}
+_FX_FALLBACK = {"JPY": 0.0064, "KRW": 0.00068, "CAD": 0.71, "GBP": 1.27, "EUR": 1.08, "AUD": 0.65, "CHF": 1.12}
 
 
 def fx_usd(cur):
@@ -627,23 +627,157 @@ def ebay(params, query, timeout=25):
         "Accept": "application/json",
         # shipping costs are quoted to this location; a generic ZIP, never a visitor's
         "X-EBAY-C-ENDUSERCTX": f"contextualLocation=country=US,zip={zip_}"})
+    _count_call()
     return brand_filter(parse_ebay(json.loads(body)), params)
 
 
+# ---------------------------------------------------------------- eBay international (same free keys)
+# eBay UK / Germany / France / Italy through the same Browse API: items located in that country whose sellers
+# ship to the US (deliveryCountry:US). Prices are converted to USD; the seller's own stated shipping to the US
+# is the international leg of the landed cost (shipping.py), plus US duty. Not US comps (platform "eBay UK" ...).
+EBAY_INTL = {"GB": ("EBAY_GB", "eBay UK"), "DE": ("EBAY_DE", "eBay DE"), "FR": ("EBAY_FR", "eBay FR"),
+             "IT": ("EBAY_IT", "eBay IT")}
+EBAY_INTL_TTL = int(os.environ.get("DS_EBAY_INTL_TTL", "3300"))   # each site at most ~hourly per query (call budget)
+_intl_cache = {}                                                  # (site, url) -> (time, parsed items)
+_intl_lock = threading.Lock()
+_calls = {"day": "", "n": 0}
+EBAY_DAILY_CAP = int(os.environ.get("DS_EBAY_DAILY_CAP", "4500"))  # free quota is 5,000 Browse calls a day
+
+
+def _count_call():
+    """Count Browse calls per UTC day; international searches stop (US keeps going) near the free quota."""
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    with _intl_lock:
+        if _calls["day"] != day:
+            _calls.update(day=day, n=0)
+        _calls["n"] += 1
+        return _calls["n"]
+
+
+def _usd(money):
+    """{'value', 'currency'} -> USD float, or None."""
+    if not money or money.get("value") is None:
+        return None
+    try:
+        v = float(money["value"])
+    except (TypeError, ValueError):
+        return None
+    cur = (money.get("currency") or "USD").upper()
+    return round(v * fx_usd(cur), 2) if cur != "USD" else v
+
+
+def parse_ebay_intl(data, site):
+    """Items from eBay `site` (GB/DE/FR/IT) located there and shipping to the US, in USD."""
+    _, platform = EBAY_INTL[site]
+    out = []
+    for it in (data or {}).get("itemSummaries", []):
+        opts = set(it.get("buyingOptions") or [])
+        if opts and not opts & {"FIXED_PRICE", "BEST_OFFER"}:
+            continue
+        loc = it.get("itemLocation") or {}
+        if (loc.get("country") or site) != site:
+            continue
+        price = _usd(it.get("price"))
+        if not price or price <= 0:
+            continue
+        ship = None
+        for o in it.get("shippingOptions") or []:
+            v = _usd(o.get("shippingCost"))
+            if v is None and (o.get("shippingCostType") or "").upper() == "FREE":
+                v = 0.0
+            if v is not None:
+                ship = v if ship is None else min(ship, v)
+        cats = [c.get("categoryName") or "" for c in it.get("categories") or []]
+        img = (it.get("image") or {}).get("imageUrl") or ((it.get("thumbnailImages") or [{}])[0].get("imageUrl") or "")
+        iid = it.get("legacyItemId") or (it.get("itemId") or "").replace("v1|", "").split("|")[0]
+        if not iid:
+            continue
+        orig = it.get("price") or {}
+        out.append({
+            "platform": platform, "id": f"ebay{site.lower()}-{iid}", "title": it.get("title") or "",
+            "price": price, "shipping": ship,          # seller's stated shipping to the US, USD (None = not stated)
+            "currency": "USD",
+            "condition": _E_COND.get(str(it.get("conditionId") or ""), it.get("condition") or "Not specified"),
+            "url": (it.get("itemWebUrl") or "").split("?")[0] or f"https://www.ebay.com/itm/{iid}",
+            "image": re.sub(r"/s-l\d+\.", "/s-l500.", img),
+            "seller": (it.get("seller") or {}).get("username") or "",
+            "location": ", ".join(x for x in (loc.get("city"), site) if x),
+            "listed_at": it.get("itemCreationDate") or "", "size": "",
+            "extra": " · ".join(x for x in [f"{orig.get('currency') or ''} {orig.get('value') or ''}".strip(),
+                                            " / ".join(cats)] + sorted(opts) if x),
+            "gender": " ".join(cats),
+            "comp": False, "import": True, "landed": site.lower(),
+        })
+    return out
+
+
+def ebay_intl_url(params, query, site):
+    q = {"q": (params.get("query") or query or "").strip(), "limit": "50", "sort": "newlyListed",
+         "category_ids": str(params.get("category_ids") or EBAY_CATEGORY),
+         "filter": f"itemLocationCountry:{site},deliveryCountry:US"}
+    return EBAY_API + "/buy/browse/v1/item_summary/search?" + urllib.parse.urlencode(q)
+
+
+def ebay_intl(params, query, timeout=25):
+    """params: {'query', 'brand', 'sites': ['GB', 'DE', 'FR', 'IT']}. One call per site, cached ~an hour."""
+    if not ebay_enabled():
+        raise Blocked("eBay Browse API keys not set yet (add EBAY_CLIENT_ID / EBAY_CLIENT_SECRET)")
+    if not (params.get("query") or query or "").strip():
+        return []
+    sites = [s.upper() for s in (params.get("sites") or list(EBAY_INTL)) if s.upper() in EBAY_INTL]
+    zip_ = re.sub(r"\D", "", os.environ.get("DS_EBAY_ZIP", "10001"))[:5] or "10001"
+    deadline = time.time() + timeout
+    out, errors = [], []
+    for site in sites:
+        url = ebay_intl_url(params, query, site)
+        with _intl_lock:
+            hit = _intl_cache.get(url)
+        if hit and time.time() - hit[0] < EBAY_INTL_TTL:
+            out += hit[1]
+            continue
+        left = deadline - time.time()
+        if left < 2:
+            break
+        if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime()) and _calls["n"] >= EBAY_DAILY_CAP:
+            errors.append("daily call budget reached")
+            break
+        try:
+            _count_call()
+            body = get(url, timeout=max(2, left), ttl=0, check_robots=False, gap=1, headers={
+                "Authorization": "Bearer " + _ebay_token(left), "X-EBAY-C-MARKETPLACE-ID": EBAY_INTL[site][0],
+                "Accept": "application/json",
+                "X-EBAY-C-ENDUSERCTX": f"contextualLocation=country=US,zip={zip_}"})
+            items = parse_ebay_intl(json.loads(body), site)
+        except Blocked:
+            raise
+        except Exception as e:     # one site failing never loses the others
+            errors.append(f"{site}: {type(e).__name__}")
+            continue
+        with _intl_lock:
+            _intl_cache[url] = (time.time(), items)
+            if len(_intl_cache) > 200:
+                for k in sorted(_intl_cache, key=lambda k: _intl_cache[k][0])[:100]:
+                    _intl_cache.pop(k, None)
+        out += items
+    if errors and not out:
+        raise RuntimeError("; ".join(errors)[:120])
+    return brand_filter(out, params)
+
 # ---------------------------------------------------------------- registry
-SOURCES = {"grailed": grailed, "poshmark": poshmark, "yahoojp": yahoojp, "ebay": ebay,
+SOURCES = {"grailed": grailed, "poshmark": poshmark, "yahoojp": yahoojp, "ebay": ebay, "ebay_intl": ebay_intl,
            "secondstreet": secondstreet, "rakuma": rakuma, "bunjang": bunjang, "vsp": vsp,
            # not used by the fashion watches, kept for later:
            "craigslist": craigslist, "reverb": reverb}
 
 # Sources a watch may use (form validation) and their display names / regions.
-FASHION_SOURCES = ("grailed", "poshmark", "yahoojp", "ebay", "secondstreet", "rakuma", "bunjang", "vsp")
+FASHION_SOURCES = ("grailed", "poshmark", "yahoojp", "ebay", "ebay_intl", "secondstreet", "rakuma", "bunjang", "vsp")
 LABELS = {"grailed": "Grailed", "poshmark": "Poshmark", "yahoojp": "Yahoo! Auctions JP", "ebay": "eBay",
+          "ebay_intl": "eBay UK / DE / FR / IT",
           "secondstreet": "2nd Street USA", "rakuma": "Rakuma (JP)", "bunjang": "Bunjang Global (KR)",
           "vsp": "VSP Consignment (CA)", "yahoojp_brand": "Yahoo JP (brand guess)"}
 # platform name stored on a listing -> region tag shown as a badge
 REGION = {"Grailed": "US", "Poshmark": "US", "eBay": "US", "2nd Street USA": "US", "Yahoo JP": "JP",
-          "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA"}
+          "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA", "eBay UK": "UK", "eBay DE": "DE", "eBay FR": "FR", "eBay IT": "IT"}
 
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
@@ -657,6 +791,7 @@ STATUS = {
     "craigslist": ("live", "Search pages' static result list, any metro, any category (e.g. pta = auto parts)."),
     "reverb": ("live", "Public listings API, no key needed. Best for audio/music electronics."),
     "ebay": ("pending", "Official Browse API (free keys, 5,000 calls/day): US-located Buy It Now / Best Offer items in Clothing, Shoes & Accessories; US comp. Turns on when EBAY_CLIENT_ID/SECRET are set. HTML search is robots-disallowed, RSS returns 403."),
+    "ebay_intl": ("pending", "Same free Browse API keys: eBay UK, Germany, France and Italy, items located there that ship to the US; converted to USD; landed cost = the seller's stated US shipping + US duty; not a US comp. Each site is searched at most about hourly per watch to stay inside the free 5,000 calls/day."),
     "depop": ("blocked", "Returns HTTP 403 to automated requests (robots.txt too)."),
     "vestiaire": ("blocked", "/search and /api are robots-disallowed; brand/category pages render client-side."),
     "therealreal": ("blocked", "Returns HTTP 403."),
