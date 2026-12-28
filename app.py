@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, elsewhere, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -25,7 +25,7 @@ ADMIN_PW = os.environ.get("DS_ADMIN_PASSWORD", "")
 SALT = os.environ.get("DS_IP_SALT") or app.secret_key
 MAX_WATCHES = int(os.environ.get("DS_MAX_WATCHES", "40"))
 LIMITS = {"scan": (4, 3600), "search": (20, 3600), "live_search": (12, 3600), "watch": (3, 86400),
-          "ref": (12, 86400), "login": (8, 3600)}
+          "ref": (12, 86400), "login": (8, 3600), "appraise": (60, 3600)}
 # Shared anonymous budget so many client IPs cannot stack CLIP work on the 512 MB box.
 GLOBAL_LIMITS = {"scan": (16, 3600), "live_search": (24, 3600)}
 BOOT = time.time()
@@ -33,7 +33,7 @@ db.init()
 seeds.seed(db)
 _running = set()
 SCAN_LOCK = threading.Lock()  # one scan at a time (CPU/RAM on the free tier)
-_CSRF_EXEMPT = {"/ebay/account-deletion"}
+_CSRF_EXEMPT = {"/ebay/account-deletion", "/api/appraise"}   # appraise: called by the browser extension, changes nothing
 _SAFE_NEXT = re.compile(r"^/[^/\\]")
 COOKIE_SECURE = app.config["SESSION_COOKIE_SECURE"]
 CSP = ("default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline'; "
@@ -261,8 +261,13 @@ def ctx():
 
     def clear_all_href():
         return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
+    def there_links(text=None, plan=None, watch=None):
+        """'Search there too' links for typed words, a photo search's plan, or a watch (+ the words typed in its filter)."""
+        if plan:
+            return elsewhere.for_plan(plan)
+        return elsewhere.for_watch(watch, text) if watch else elsewhere.links(text)
     ds_view, ds_img = display_prefs()
-    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
+    return {"there_links": there_links, "chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
@@ -278,6 +283,8 @@ def ldata(r):
          "size": r.get("size") or "", "gender": r.get("gender") or ""}
     if r.get("size_eq"):
         d["size_eq"] = r["size_eq"]   # converted size ('≈ US 9 · EU 42'), shown on the Saved page like everywhere else
+    if shipping.origin_of(r) in shipping.SELLER_SHIPS and isinstance(r.get("shipping"), (int, float)):
+        d["ship"] = r["shipping"]   # eBay UK/EU seller's stated US shipping: Saved re-quotes landed cost with it
     a = r.get("auction")
     if isinstance(a, dict) and a.get("ends_at"):   # Saved shows time left + the bid behind the estimated price
         d["auc"] = {k: a.get(k) for k in ("ends_at", "bid", "bids", "low", "high", "buy_now")}
@@ -506,6 +513,7 @@ def _sources_from_simple(f):
                     src[k] = {"query": jp if s["lang"] == "jp" else en, "brand": brx}
         if ebay_enabled():
             src["ebay"] = {"query": en, "brand": brx}
+            src["ebay_intl"] = {"query": en, "brand": brx}
     if src.get("yahoojp"):
         src["rakuma"] = {"query": src["yahoojp"]["query"], **({"brand": brx} if brx else {})}
     return src
@@ -817,9 +825,23 @@ def _api_search(j, live):
         results.append(d)
     return jsonify({"mode": mode, "detected": tags, "q_corrected": fixed,
                     "sort": sort, "dir": sdir, "filters": _filters_json(f), "auto_translate": translate_pref(),
-                    "count": len(res), "ship_country": country,
+                    "count": len(res), "ship_country": country, "elsewhere": elsewhere.for_plan(plan),
                     "plan": {k_: plan[k_] for k_ in ("brand", "brand_source", "category", "color", "q_en", "q_jp", "queries")},
                     "live": info, "results": results})
+
+
+@app.post("/api/appraise")
+def api_appraise():
+    """Score one listing from its name, price and address (browser extension, extension/). Stores nothing."""
+    if limited("appraise"):
+        return jsonify({"error": "That's 60 checks this hour. Please try again later."}), 429
+    j = request.get_json(silent=True) if (request.content_length or 0) <= 8192 else None
+    if not isinstance(j, dict):
+        return jsonify({"error": "Send the listing as a small JSON object."}), 400
+    try:
+        return jsonify(appraise.appraise(j))
+    except appraise.AppraiseError as e:
+        return jsonify({"error": str(e)}), 400
 
 
 @app.route("/settings", methods=["GET", "POST"])
@@ -909,6 +931,8 @@ def feed():
     rows = _json_titles(rows)
     keep = ("watch", "platform", "title", "title_en", "title_original", "translated", "price", "shipping", "condition", "size", "size_eq", "gender", "url", "image", "location",
             "first_seen", "score", "math", "ship", "verdict", "auth_score", "reasons", "auction")
+    w = db.get_watch(wid) if wid else None
+    text = f.get("q_used") or f["q"]
     deals = []
     for r in rows:
         d = {k: r.get(k) for k in keep}
@@ -916,7 +940,14 @@ def feed():
         deals.append(d)
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "q_corrected": facets.corrected(f), "ship_country": country,
-                    "deals": deals})
+                    "elsewhere": elsewhere.for_watch(w, text) if w else elsewhere.links(text), "deals": deals})
+
+
+@app.route("/api/elsewhere")
+def api_elsewhere():
+    """'Search there too' links for ?q= (the Saved page filters in the browser and asks for these as you type)."""
+    there = elsewhere.links(request.args.get("q", "")[:80])
+    return jsonify({"links": there, "html": render_template("_there.html", there=there)})
 
 
 @app.route("/shipping", methods=["GET", "POST"])
@@ -956,12 +987,21 @@ def api_ship_quote():
         except (TypeError, ValueError):
             price = 0.0
         q = shipping.quote({"platform": str(it.get("platform") or "")[:40], "title": str(it.get("title") or "")[:300],
-                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": None}, country)
+                            "title_en": str(it.get("en") or "")[:300], "price": price, "shipping": _num_or_none(it.get("ship"))},
+                           country)
         s = shipping.summary(q)
         if s:
             s["note"] = shipping.breakdown(q)
         out.append(s)
     return jsonify({"country": country, "country_name": shipping.COUNTRIES[country][0], "quotes": out})
+
+
+def _num_or_none(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if 0 <= f < 10000 else None
 
 
 @app.route("/saved")
@@ -1016,8 +1056,8 @@ def ebay_account_deletion():
     if names:
         ph = ",".join("?" * len(names))
         with db.conn() as c:
-            c.execute(f"UPDATE listings SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
-            c.execute(f"UPDATE photo_index SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE listings SET seller='' WHERE platform LIKE 'eBay%' AND seller IN ({ph})", names)
+            c.execute(f"UPDATE photo_index SET seller='' WHERE platform LIKE 'eBay%' AND seller IN ({ph})", names)
     return "", 204
 
 

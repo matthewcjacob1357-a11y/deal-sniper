@@ -205,6 +205,7 @@ def plan_live(tags=None, hint="", product=None):
             queries[k] = {"query": q_jp if s["lang"] == "jp" else q_en, "brand": brx}
     if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
         queries["ebay"] = {"query": q_en, "brand": brx}
+        queries["ebay_intl"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
     suspect = None
     if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
@@ -218,7 +219,7 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay",
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay", "ebay_intl": "ebay_intl",
            "trefac": "trefac", **{k: k for k in SHOPIFY_SHOPS}}
 
 

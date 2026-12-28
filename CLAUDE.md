@@ -1,6 +1,6 @@
 # Deal Sniper — Project Guide for Claude
 
-Deal Sniper is a Flask web app that finds underpriced authentic designer resale clothing across 7 free marketplaces, with authenticity scoring, zero-shot CLIP visual search, and automatic English translation for Japanese/Korean listings.
+Deal Sniper is a Flask web app that finds underpriced authentic designer resale clothing across 11 free marketplaces, with authenticity scoring, zero-shot CLIP visual search, and automatic English translation for Japanese/Korean listings.
 
 - **Live URL:** https://deal-sniper-8yzt.onrender.com
 - **Repo:** https://github.com/matthewcjacob1357-a11y/deal-sniper (`master` branch)
@@ -26,15 +26,19 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 ## Architecture Overview
 - `app.py` — Flask routes, template rendering, display cookies (`ds_layout`, `ds_img_size`, `ds_translate`), `/healthz`, `/feed.json`, `/api/search`.
 - `poller.py` — Inline background poller (`DS_INLINE_POLLER=1`) that scans watches and runs non-blocking translation backfill.
-- `dealsniper/sources.py` — 7 active free scrapers:
+- `dealsniper/sources.py` — 11 active free scrapers:
   - Domestic US (used for market comps): **Grailed**, **Poshmark**, **2nd Street USA**
-  - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**
-  - **eBay** (official Browse API, US comp) is built and turns on when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are set; `/ebay/account-deletion` answers eBay's required account-deletion webhook (`EBAY_VERIFICATION_TOKEN`). Setup steps in README "Turning on eBay". See `research/MARKETPLACES.md` for audited sites.
+  - International (USD + landed cost, excluded from US comps): **Yahoo! Auctions Japan**, **Rakuma (fril.jp)**, **Bunjang Global (KR)**, **VSP Consignment (CA)**, **Kindal (JP)**, **TreFac Style (JP)**, **Marrkt (UK)**
+  - **Archive Reloaded (US)** is domestic but kept out of US comps (retail prices).
+  - Kindal, Archive Reloaded and Marrkt share one connector: add a shop with an entry in `SHOPIFY_SHOPS` (+ `scoring.PLATFORM_TRUST`, and `shipping.ORIGIN` for an import). Tests: `tests/test_shops.py`.
+  - **eBay** (official Browse API, US comp) is built and turns on when `EBAY_CLIENT_ID`/`EBAY_CLIENT_SECRET` are set; `/ebay/account-deletion` answers eBay's required account-deletion webhook (`EBAY_VERIFICATION_TOKEN`). The same keys power `ebay_intl` (eBay UK/DE/FR/IT, platforms "eBay UK" etc.: imports, USD-converted, landed cost = seller's stated US shipping + duty via `shipping.SELLER_SHIPS`, hourly cache + daily call cap). Setup steps in README "Turning on eBay". See `research/MARKETPLACES.md` for audited sites.
 - `dealsniper/db.py` — Dual SQLite/Postgres data layer (`listings`, `watches`, `translations`, safe boot migrations).
 - `dealsniper/authenticity.py` & `dealsniper/scoring.py` — Authenticity checks, red-flag scoring, comp pricing.
 - `dealsniper/facets.py`, `dealsniper/filters.py`, `dealsniper/sorting.py` — Gender inference (EN/JP/KR), size matching, keyword (`q`) + price-range filters, sorting.
 - `dealsniper/query.py` — Text search on every surface: plurals, synonyms, brand short names, JP/KR names, `-word`, `"phrase"`, `OR`, typo fixing. `templates/_qmatch.html` is the same matcher in JS (instant filters on `/search` and `/saved`); change both together (`tests/test_query.py` compares them). A text search ranks good matches first, then lowest price incl. estimated shipping (`sorting.cheapest_match`), and `scan.search_deals` looks through all scored deals. `/search` and `/api/search` also work with typed words only (`search.text_search`; no photo, no CLIP).
+- `dealsniper/elsewhere.py` + `templates/_there.html` — "Also search on" buttons: open the current search on sites we can't scan (link only, never fetched, not scored). On every listing surface, plus `elsewhere` in `/feed.json` and `/api/search`. When a site gets a scraper, remove it from `SITES` (eBay drops out by itself once its keys are set).
 - `dealsniper/vision.py`, `dealsniper/tagger.py`, `dealsniper/search.py`, `dealsniper/taxonomy.py` — CLIP visual search, zero-shot tagging, color/pHash reranking.
+- `extension/` + `dealsniper/appraise.py` — Browser extension (Manifest V3) and its `/api/appraise` endpoint. Never make it read marketplace pages (no content scripts / `scripting`): their terms ban it, see `research/EXTENSION_TERMS.md`.
 - `dealsniper/shipping.py` — Shipping-cost predictor: garment weight/box from the title (EN/JP/KR), Buyee + Japan Post EMS (JP), Bunjang partners + Korea Post K-Packet/EMS (KR), destination duty/VAT. Feeds `scoring.landed_cost` and re-prices flip math per visitor (`ds_country` cookie, `/shipping` page). Sources in `research/SHIPPING.md`.
 - `dealsniper/auctions.py` — Live Yahoo JP auctions: time left + estimated final price (bids, watchers, time left, Yahoo closed-auction comps). The estimate becomes the listing's `price` so filters, flip math and landed cost use it; the bid lives in `listing['auction']`. "Ending soon" = `sort=ends` + `auction=1` filter, on every listing surface.
 - `dealsniper/translate.py` — Free keyless EN translation for JP/KR titles & conditions (multi-provider chain with per-provider cooldowns, 2,000-entry LRU + Postgres `translations` cache, built-in fashion glossary fallback).

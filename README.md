@@ -61,12 +61,29 @@ US comps like Grailed and Poshmark; the seller's stated shipping (cheapest optio
 `DS_EBAY_ZIP`, default 10001) is used, and calculated-at-checkout shipping falls back to the watch's default.
 Only the seller name is stored, and the deletion webhook blanks it when eBay says that account was closed.
 
+### eBay UK, Germany, France and Italy
+The same keys also search eBay UK, DE, FR and IT (`ebay_intl` source) for items located there whose sellers ship to
+the US. Prices are converted to USD; the landed cost is the seller's own stated shipping to the US plus US duty
+(the shipping predictor estimates a tracked parcel by weight when no price is stated, and for visitors outside the
+US). These are imports, kept out of the US comp pool. Every watch with an eBay search gets the four sites once
+(`seeds_v6_ebay_intl`); new watches and image searches add them automatically. Each site is searched at most about
+hourly per query (`DS_EBAY_INTL_TTL`) and international calls stop for the day at `DS_EBAY_DAILY_CAP` (4,500) so the
+free 5,000-call quota is never exceeded; 12 watches use roughly 1,700 calls a day in total. Queries are in English,
+so model names (Geobasket, Ramones, Alpha SV) match best; generic words such as "coat" find fewer German/French/Italian
+listings.
+
 ## Being polite
 Deal Sniper honours robots.txt (matched per RFC 9309: `*`/`$` wildcards, longest rule wins, as Google and Yahoo! JAPAN document), keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.
 
 ## Ending soon: Yahoo! Auctions Japan (`dealsniper/auctions.py`)
 * Live auctions are scraped with their end time, current bid, bid count, watchers and any buy-now price. **Ending soon** in the nav opens the feed limited to live auctions (`auction=1`), soonest first (`sort=ends`); both work on every listing surface (feed, watch Leads/Flagged, image search, Saved, `/feed.json`, `/api/search`, gallery + table).
 * An auction's `price` is its **estimated final price**, so price filters, flip math, landed cost (duty on the item value) and the Authenticity Engine all use what you'd actually pay. The current bid, the low–high range and the reasoning are shown beside it. The estimate = current bid + a momentum uplift (bids and watchers, log scale; more time left, more room), pulled toward the median of Yahoo's own **closed-auction results** for the watch's query (robots-allowed `closedsearch`, one cached request per query every 6 h, same keyword/lookalike filter as the watch). A buy-now price caps it. Auction scores carry a confidence haircut (0.85 with closed comps, 0.7 without).
+
+## Browser extension (`extension/`)
+Scores the listing in the current tab from its title and the price you type, on any site. Install steps are in
+`extension/README.md`. It calls `POST /api/appraise` (`dealsniper/appraise.py`; 60 per hour per visitor, stores nothing), which
+prices the item from a matching watch's comps, or roughly from at least 5 similar stored US listings, or says there isn't enough
+data. It never reads marketplace pages: see `research/EXTENSION_TERMS.md`.
 
 ## Deploy
 `render.yaml` sets up a free web service running one gunicorn worker with two threads, which fits in 512 MB. The inline poller scans watches on schedule.

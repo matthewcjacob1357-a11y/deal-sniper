@@ -66,7 +66,7 @@ def test_marrkt_sizes_and_gbp():
     items = sources.parse_shop("marrkt", fx("marrkt_stone.html"))
     l = items[0]
     assert l["title"] == "Stone Island Brushed Cotton Canvas Zip Overshirt" and l["size"] == "L"
-    assert l["price"] == pytest.approx(187.5) and l["landed"] == "uk" and l["comp"] is False
+    assert l["price"] == pytest.approx(187.5) and l["landed"] == "marrkt" and l["comp"] is False
     assert facets.size_match(l, "L") is True and facets.size_match(l, "S") is False
 
 
@@ -115,8 +115,8 @@ def test_trefac_fetch(monkeypatch):
 
 
 # ------------------------------------------------------------------ landed cost
-def test_uk_route():
-    l = {"platform": "Marrkt", "landed": "uk", "import": True, "price": 200, "shipping": None, "title": "jacket"}
+def test_marrkt_route():
+    l = {"platform": "Marrkt", "landed": "marrkt", "import": True, "price": 200, "shipping": None, "title": "jacket"}
     us = shipping.quote(l, "US", {"import_duty": 0.15})
     assert us["intl"] == pytest.approx(31.25) and us["duty"] == 0 and us["total"] == pytest.approx(31.25)   # GBP 25, duties covered
     gb = shipping.quote(l, "GB")
@@ -154,7 +154,7 @@ def test_live_search_plan_and_budget():
                  "url": f"https://x/{name}/{i}", "image": f"https://img/{name}/{i}.jpg", "condition": "Used", "extra": ""}
                 for i in range(20)]
     seen = []
-    plan = {**p, "queries": {**q, "ebay": q["vsp"]}}   # the most sources that can ever run together
+    plan = {**p, "queries": {**q, "ebay": q["vsp"], "ebay_intl": q["vsp"]}}   # the most sources that can ever run together
     cands, info = search.live_candidates(None, plan, run=run, feat=lambda u: seen.append(u) or search._NO_PHOTO, budget=5)
     assert len(plan["queries"]) == 13 and len(seen) == search.LIVE_MAX and {c["platform"] for c in cands} == set(plan["queries"])
 
