@@ -5,7 +5,7 @@
 <div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:150px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label style="margin:0 0 8px" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc" style="width:auto"> live auctions only</label>
 <button type="button" class="btn sec" id="sv-clear">Clear saved</button></div></div>
-<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></div>
+<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div><div id="sv-there"></div></div>
 <div id="sv-empty" class="card mut sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
 <div class="card v-table" id="sv-tbl" style="padding:0 14px"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
@@ -46,9 +46,13 @@ function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){ret
  else if(q.trim()||$('sv-sort').value==='price')list=list.slice().sort(function(a,b){return(a.price==null?1/0:a.price)-(b.price==null?1/0:b.price)||0});   /* a text search puts low prices first, as on the feed */
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s')+(fix?' for “'+fix+'”':'');
- ship(list);
+ ship(list);there(fix||q);
  $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
  gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}
+/* "Search there too" buttons for the words typed above (the server knows brand short names and the Japanese words) */
+var thereT,thereQ='';
+function there(q){q=q.trim();if(q===thereQ)return;thereQ=q;clearTimeout(thereT);if(!q){$('sv-there').textContent='';return}
+ thereT=setTimeout(function(){fetch('{{ url_for("api_elsewhere") }}?q='+encodeURIComponent(q)).then(function(r){return r.ok?r.json():null}).then(function(j){if(j&&q===thereQ)$('sv-there').innerHTML=j.html}).catch(function(){})},350)}
 /* shipping + import estimate to this device's delivery country (same predictor as the feed) */
 var shipSeq=0;
 function ship(list){if(!list.length)return;var seq=++shipSeq;
