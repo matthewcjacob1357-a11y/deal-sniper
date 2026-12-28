@@ -210,6 +210,7 @@ def seed(db):
                 db.save_watch({"sources": fix[0], "must_include": fix[1]}, w["id"])
         db.set_setting("seeds_v4_jp_sources", "1")
     add_ebay(db)
+    add_ebay_intl(db)
     return added
 
 
@@ -229,4 +230,22 @@ def add_ebay(db):
             db.save_watch({"sources": src}, w["id"])
             n += 1
     db.set_setting("seeds_v5_ebay", "1")
+    return n
+
+
+def add_ebay_intl(db):
+    """Once, with keys set: every watch that searches eBay US also searches eBay UK / DE / FR / IT with the same query
+    and brand filter (never overwrites an existing ebay_intl source)."""
+    from .sources import ebay_enabled
+    if not ebay_enabled() or db.get_setting("seeds_v6_ebay_intl") == "1":
+        return 0
+    n = 0
+    for w in db.get_watches():
+        src = dict(w.get("sources") or {})
+        e = src.get("ebay")
+        if e and e.get("query") and "ebay_intl" not in src:
+            src["ebay_intl"] = {k: e[k] for k in ("query", "brand") if e.get(k)}
+            db.save_watch({"sources": src}, w["id"])
+            n += 1
+    db.set_setting("seeds_v6_ebay_intl", "1")
     return n

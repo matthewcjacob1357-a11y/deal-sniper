@@ -65,3 +65,10 @@ other brands into a brand watch; Korean `must_include` terms were added to the s
 | Designer Vintage | TLS refused | unreachable |
 | Archive Reloaded | Shopify works | single-store archive reseller (~400 Rick items) — candidate |
 | Previously known blocked | Depop, Facebook Marketplace, Mercari US, Vestiaire, The RealReal, Vinted | see `dealsniper/sources.py` STATUS |
+
+## Link-only sites ("Also search on" buttons, 2026-12-28)
+
+Search addresses opened once each in a normal browser and seen to show results: eBay, Depop, Vinted (US), Vestiaire,
+The RealReal, Mercari US, Facebook Marketplace, Mercari Japan (`status=on_sale` = unsold only) and Yahoo! Flea Market
+(formerly PayPay). Deal Sniper only links to them (`dealsniper/elsewhere.py`). 2nd Street JP is left out: its online shop
+has been closed for maintenance since 2026-12-21, after unauthorised access.

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Deal Sniper</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+<form id="form">
+  <label for="title">Item</label>
+  <textarea id="title" rows="2" maxlength="200" required></textarea>
+  <div class="row">
+    <div class="grow"><label for="price">Asking price</label><input id="price" inputmode="decimal" autocomplete="off" required></div>
+    <div><label for="currency">Currency</label><select id="currency">
+      <option>USD</option><option>GBP</option><option>EUR</option><option>JPY</option><option>KRW</option><option>CAD</option><option>AUD</option></select></div>
+  </div>
+  <div class="row">
+    <div class="grow"><label for="condition">Condition</label><select id="condition">
+      <option value="">Not sure</option><option>New</option><option>Like new</option><option>Gently used</option><option>Used</option><option>Worn</option><option>Flawed</option></select></div>
+    <div class="ship"><label for="shipping">Shipping</label><input id="shipping" inputmode="decimal" autocomplete="off" placeholder="optional"></div>
+  </div>
+  <button id="go" type="submit">Check this deal</button>
+</form>
+<p id="status" role="status" hidden></p>
+<section id="result" aria-live="polite" hidden></section>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

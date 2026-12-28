@@ -107,7 +107,7 @@ def resolve_query(upload=None, url=None):
 def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
-         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, l.auction, i.emb, i.phash, i.dhash, i.color "
+         "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, l.auction, l.location, i.emb, i.phash, i.dhash, i.color "
          "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ?")
     with db.conn() as c:
         rows = c.execute(q, (since,)).fetchall()
@@ -202,6 +202,7 @@ def plan_live(tags=None, hint="", product=None):
         queries["vsp"] = {"query": q_en, "brand": brx}
     if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
         queries["ebay"] = {"query": q_en, "brand": brx}
+        queries["ebay_intl"] = {"query": q_en, "brand": brx}
     # photo-only with a plausible (not certain) brand: one extra Yahoo JP query for it
     suspect = None
     if brand_src is None and tags.get("brand") and (tags.get("brand_p") or 0) >= 0.4 and cdef:
@@ -215,7 +216,7 @@ def plan_live(tags=None, hint="", product=None):
 
 
 _SRC_FN = {"grailed": "grailed", "poshmark": "poshmark", "yahoojp": "yahoojp", "yahoojp_brand": "yahoojp",
-           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay"}
+           "secondstreet": "secondstreet", "rakuma": "rakuma", "bunjang": "bunjang", "vsp": "vsp", "ebay": "ebay", "ebay_intl": "ebay_intl"}
 
 
 def _run_source(name, params):
@@ -404,7 +405,7 @@ def text_indexed(text, days=30, include_quarantined=False, limit=TEXT_K):
             return []
         ids = sorted({i for _, i in only})
         rows = c.execute("SELECT watch_id, id, platform, title, price, condition, size, url, image, seller, verdict, auth_score, "
-                         f"reasons, score, gender, title_en, auction FROM listings WHERE id IN ({','.join('?' * len(ids))}) "
+                         f"reasons, score, gender, title_en, auction, location FROM listings WHERE id IN ({','.join('?' * len(ids))}) "
                          "ORDER BY COALESCE(score,-1) DESC", ids).fetchall()
     return scan.load_rows([r for r in rows if (r["watch_id"], r["id"]) in only])
 

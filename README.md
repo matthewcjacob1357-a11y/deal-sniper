@@ -61,12 +61,53 @@ US comps like Grailed and Poshmark; the seller's stated shipping (cheapest optio
 `DS_EBAY_ZIP`, default 10001) is used, and calculated-at-checkout shipping falls back to the watch's default.
 Only the seller name is stored, and the deletion webhook blanks it when eBay says that account was closed.
 
+### eBay UK, Germany, France and Italy
+The same keys also search eBay UK, DE, FR and IT (`ebay_intl` source) for items located there whose sellers ship to
+the US. Prices are converted to USD; the landed cost is the seller's own stated shipping to the US plus US duty
+(the shipping predictor estimates a tracked parcel by weight when no price is stated, and for visitors outside the
+US). These are imports, kept out of the US comp pool. Every watch with an eBay search gets the four sites once
+(`seeds_v6_ebay_intl`); new watches and image searches add them automatically. Each site is searched at most about
+hourly per query (`DS_EBAY_INTL_TTL`) and international calls stop for the day at `DS_EBAY_DAILY_CAP` (4,500) so the
+free 5,000-call quota is never exceeded; 12 watches use roughly 1,700 calls a day in total. Queries are in English,
+so model names (Geobasket, Ramones, Alpha SV) match best; generic words such as "coat" find fewer German/French/Italian
+listings.
+
+## Email alerts: sites that can't be scanned (`dealsniper/email_alerts.py`)
+Some marketplaces refuse automated visits but will email you new matches for a saved search. A small Google Apps Script in
+your own Gmail sends those emails to `POST /email-alerts/ingest`, and the listings that fit a watch (its brand and
+must-include words) are scored on that watch's next scan, with an "email alert" pill on every page. Free: no mail
+service, no extra host.
+
+1. Turn on **email** alerts for your saved searches on the marketplaces.
+2. Log in as admin, open Settings > Email alerts (`/email-alerts`) and choose **Create my script**. The key inside is shown once
+   (only its hash is stored); **Replace my script** makes a new key and turns the old one off.
+3. Paste it into a new project at script.google.com, pick `setup`, press Run and approve. It then checks every 15 minutes.
+4. `/email-alerts` lists each email with how many listings were read. You can also upload one saved `.eml` there to try it.
+
+* **What sends email** (help pages, December 2026): eBay does by default; Vestiaire and Mercari can, in batches. Depop's saved
+  searches are push-only and Vinted documents no saved-search email. Fashionphile offers alerts
+  without naming the channel, and The RealReal's alert emails are unconfirmed. No marketplace documents its email's contents.
+* **Reading** follows the layout, not one site's template: the smallest part of the email around a price that also has a name
+  and a link. It was checked against a real eBay item email. Emails with photos but no prices can't be scored; they
+  show up as "had no price".
+* **Privacy.** The app has no mailbox access and stores only the listings and the email's subject line (admin-only). The feed is
+  public, so tracking links are never shown: a listing links to its clean page or, if the tracking link can't be followed
+  (robots.txt is honoured), to a search on that marketplace.
+* **Limits.** The marketplace pages are never requested, so a listing may have sold; it drops out after 5 days (`DS_EMAIL_DAYS`).
+  Email listings are never market comps. Import costs aren't added, because the emails don't say where an item ships from.
+
 ## Being polite
 Deal Sniper honours robots.txt (matched per RFC 9309: `*`/`$` wildcards, longest rule wins, as Google and Yahoo! JAPAN document), keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.
 
 ## Ending soon: Yahoo! Auctions Japan (`dealsniper/auctions.py`)
 * Live auctions are scraped with their end time, current bid, bid count, watchers and any buy-now price. **Ending soon** in the nav opens the feed limited to live auctions (`auction=1`), soonest first (`sort=ends`); both work on every listing surface (feed, watch Leads/Flagged, image search, Saved, `/feed.json`, `/api/search`, gallery + table).
 * An auction's `price` is its **estimated final price**, so price filters, flip math, landed cost (duty on the item value) and the Authenticity Engine all use what you'd actually pay. The current bid, the low–high range and the reasoning are shown beside it. The estimate = current bid + a momentum uplift (bids and watchers, log scale; more time left, more room), pulled toward the median of Yahoo's own **closed-auction results** for the watch's query (robots-allowed `closedsearch`, one cached request per query every 6 h, same keyword/lookalike filter as the watch). A buy-now price caps it. Auction scores carry a confidence haircut (0.85 with closed comps, 0.7 without).
+
+## Browser extension (`extension/`)
+Scores the listing in the current tab from its title and the price you type, on any site. Install steps are in
+`extension/README.md`. It calls `POST /api/appraise` (`dealsniper/appraise.py`; 60 per hour per visitor, stores nothing), which
+prices the item from a matching watch's comps, or roughly from at least 5 similar stored US listings, or says there isn't enough
+data. It never reads marketplace pages: see `research/EXTENSION_TERMS.md`.
 
 ## Deploy
 `render.yaml` sets up a free web service running one gunicorn worker with two threads, which fits in 512 MB. The inline poller scans watches on schedule.

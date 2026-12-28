@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% block title %}Email alerts · Deal Sniper{% endblock %}{% block body %}
+<div class="card"><b style="font-size:18px">Email alerts</b>
+<p class="mut">Some marketplaces can't be scanned but will email you new matches. A small script in your own Gmail passes those emails here, and every listing that fits one of your watches is scored on its next scan. Dealsnipe never gets access to your mailbox and doesn't keep the emails.</p>
+{% if script %}<p><b>Your script is ready.</b> It contains a private key and is shown only once, so copy it now.</p>
+<textarea id="gs" readonly rows="12" style="width:100%;font-family:monospace;font-size:12px" spellcheck="false" aria-label="Gmail script">{{ script }}</textarea>
+<p><button type="button" class="btn" id="gs-copy">Copy script</button></p>
+<ol><li>Open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">a new Google Apps Script project</a> with the Gmail account that gets your alerts.</li>
+<li>Delete what's there, paste the script, and save.</li>
+<li>Pick <b>setup</b> in the toolbar and press <b>Run</b>.</li>
+<li>Google asks for permission and warns that the app isn't verified, because you just made it yourself. Choose <b>Advanced</b>, then continue. Google words the permission as full Gmail access; the script only searches for mail from the marketplaces below.</li></ol>
+<script>document.getElementById('gs-copy').addEventListener('click',function(){var t=document.getElementById('gs'),b=this;t.select();(navigator.clipboard?navigator.clipboard.writeText(t.value):Promise.reject()).then(function(){b.textContent='Copied'},function(){b.textContent=document.execCommand('copy')?'Copied':'Press Ctrl+C to copy'})})</script>
+{% else %}<form method="post">{% include "_csrf.html" %}<button class="btn" name="new_key" value="1"{% if has_key %} onclick="return confirm('This replaces the current key, so the script you already installed will stop working until you paste the new one. Continue?')"{% endif %}>{{ 'Replace my script' if has_key else 'Create my script' }}</button>{% if has_key %} <span class="mut">A script has been created.</span>{% endif %}</form>{% endif %}
+<p class="mut">Reads alerts from: {{ sites|join(', ') }}. Turn on email alerts for your saved searches on each site first.</p>
+<form method="post" enctype="multipart/form-data">{% include "_csrf.html" %}<label for="eml">Or try one email: in Gmail open it, choose ⋮ then Download message, and upload the .eml file</label><input id="eml" type="file" name="eml" accept=".eml,message/rfc822" style="width:auto"> <button class="btn sec">Read this email</button></form></div>
+<div class="card"><b>Recent emails</b>{% if log %}<table><tr><th>Received</th><th>From</th><th>Subject</th><th>Listings read</th></tr>
+{% for e in log %}<tr><td>{{ e.received_at|ago }}</td><td>{{ e.platform }}</td><td>{{ e.subject }}</td><td class="{{ 'good' if e.found else 'warn' }}">{{ e.found }}{% if e.unpriced %} <span class="mut">({{ e.unpriced }} more had no price)</span>{% endif %}</td></tr>{% endfor %}</table>
+{% else %}<p class="mut">None yet.</p>{% endif %}</div>
+{% if items %}<div class="card"><b>Listings from the last {{ days }} days</b><p class="mut">They can't be re-checked on the marketplace, so they drop out after {{ days }} days.</p><table><tr><th>Listing</th><th>Price</th><th>Scored in</th></tr>
+{% for r in items[:100] %}<tr><td><a href="{{ r.url|httpurl }}" target="_blank" rel="noopener">{{ r.title }}</a><br><span class="mut">{{ r.platform }}</span></td><td>{{ r.price|money }}</td>
+<td>{% for w in r.watches %}<a href="{{ url_for('watch', wid=w.id) }}">{{ w.name }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="mut">No watch covers it.</span> <a href="{{ url_for('new_watch', name=r.title[:80]) }}">Add a watch</a>{% endfor %}</td></tr>{% endfor %}</table></div>{% endif %}{% endblock %}

@@ -24,6 +24,7 @@ PLATFORM_TRUST = {"Grailed": 0.95, "Reverb": 0.95, "eBay": 0.95, "Poshmark": 0.9
 COND_FACTOR = {"New": 1.0, "New with tags": 1.0, "New (boutique)": 0.9, "Like new": 1.0,
                "Gently used": 0.97, "Used - good": 0.95, "Used": 0.93, "Used (fair)": 0.85,
                "Used - fair": 0.85, "Worn": 0.85, "Good": 0.95, "Fair": 0.85, "Poor": 0.7, "Flawed": 0.7, "Not specified": 0.9}
+PLATFORM_TRUST.update({p: 0.9 for p in ("eBay UK", "eBay DE", "eBay FR", "eBay IT")})   # eBay guarantee, but imports
 PLATFORM_TRUST["Yahoo JP"] = 0.85   # no platform authentication; via a proxy
 PLATFORM_TRUST.update({
     "2nd Street USA": 0.95,   # store-graded and authenticated in-house (Japanese chain)
@@ -31,6 +32,13 @@ PLATFORM_TRUST.update({
     "Rakuma": 0.82,           # peer-to-peer flea market, no authentication; via a proxy
     "Bunjang": 0.8,           # peer-to-peer; Bunjang Global inspects some categories only
 })
+
+PLATFORM_TRUST.update({   # read from the owner's saved-search emails (dealsniper/email_alerts.py)
+    "The RealReal": 0.95, "Fashionphile": 0.95,   # authenticated consignment
+    "Vestiaire": 0.88,                            # authentication is optional on some orders
+    "Mercari": 0.85, "Depop": 0.8, "Vinted": 0.8,
+})
+
 
 def landed_cost(listing, watch, country="US"):
     """Extra cost to get an import to the buyer's door (0 for domestic listings): the shipping predictor's
@@ -122,6 +130,9 @@ def score(listing, base, watch, market_override=None):
         return {"score": 0, "confidence": 0, "market": None}
     sell_on = (watch.get("resell_platform") or "ebay").lower()
     ship_in = listing.get("shipping")
+    from . import shipping as _sh
+    if _sh.origin_of(listing) in _sh.SELLER_SHIPS:
+        ship_in = 0.0   # the seller's stated international shipping is the landed cost's shipping leg
     if ship_in is None and listing.get("import"):
         ship_in = 0.0   # the shipping predictor prices the seller's domestic leg for imports
     ship_in = float(ship_in) if ship_in is not None else float(watch.get("default_ship_in") or 15)
