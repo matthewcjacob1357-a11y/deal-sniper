@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, auctions, authenticity, db, ebay_notify, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -33,7 +33,7 @@ db.init()
 seeds.seed(db)
 _running = set()
 SCAN_LOCK = threading.Lock()  # one scan at a time (CPU/RAM on the free tier)
-_CSRF_EXEMPT = {"/ebay/account-deletion"}
+_CSRF_EXEMPT = {"/ebay/account-deletion", "/email-alerts/ingest"}
 _SAFE_NEXT = re.compile(r"^/[^/\\]")
 COOKIE_SECURE = app.config["SESSION_COOKIE_SECURE"]
 CSP = ("default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline'; "
@@ -276,6 +276,8 @@ def ldata(r):
     a = r.get("auction")
     if isinstance(a, dict) and a.get("ends_at"):   # Saved shows time left + the bid behind the estimated price
         d["auc"] = {k: a.get(k) for k in ("ends_at", "bid", "bids", "low", "high", "buy_now")}
+    if r.get("location") == email_alerts.LOCATION:
+        d["via"] = "email"
     if translate.is_translated(r):
         d["en"] = r["title_en"]   # Saved + zoom show this when auto-translate is on, the original title otherwise
     return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
@@ -798,7 +800,7 @@ def _api_search(j, live):
         r["ship"] = shipping.summary(r["ship"])
     res = _json_titles(sorting.sort_search(facets.annotate(res), sort, sdir))
     keep = ("platform", "title", "title_en", "title_original", "translated", "price", "url", "image", "verdict", "auth_score", "sim", "parts", "watch_id", "live",
-            "gender", "size", "size_eq", "ship", "auction")
+            "gender", "size", "size_eq", "ship", "auction", "location")
     results = []
     for r in res:
         d = {k_: r.get(k_) for k_ in keep}
@@ -1008,6 +1010,52 @@ def ebay_account_deletion():
             c.execute(f"UPDATE listings SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
             c.execute(f"UPDATE photo_index SET seller='' WHERE platform='eBay' AND seller IN ({ph})", names)
     return "", 204
+
+
+@app.route("/email-alerts", methods=["GET", "POST"])
+@admin
+def email_alerts_page():
+    """Admin: set up the Gmail script, try one saved .eml, and see what recent alert emails contained."""
+    script = None
+    if request.method == "POST" and request.form.get("new_key"):
+        script = email_alerts.build_script(url_for("email_alerts_ingest", _external=True, _scheme="https" if _PROD else None),
+                                           email_alerts.new_key())
+    elif request.method == "POST":
+        up = request.files.get("eml")
+        raw = up.read(email_alerts.MAX_BYTES + 1) if up and up.filename else b""
+        if not raw or len(raw) > email_alerts.MAX_BYTES:
+            flash("Choose a saved .eml file under 2 MB.")
+        else:
+            try:
+                res = email_alerts.ingest(email_alerts.parse_eml(raw))
+            except Exception:
+                app.logger.exception("reading an uploaded email failed")
+                res = {"status": "ignored", "why": "the file could not be read"}
+            flash({"ok": f"Read {res.get('listings')} listing(s) from that {res.get('platform')} email.",
+                   "duplicate": "That email was already read."}.get(res["status"], f"Nothing read: {res.get('why')}."))
+        return redirect(url_for("email_alerts_page"))
+    resp = app.make_response(render_template("email_alerts.html", script=script, has_key=email_alerts.has_key(), days=int(email_alerts.KEEP_DAYS),
+                             log=email_alerts.recent_log(), items=email_alerts.overview(), sites=[s["platform"] for s in email_alerts.SITES.values()]))
+    resp.headers["Cache-Control"] = "no-store"     # the script carries the key
+    return resp
+
+
+@app.post("/email-alerts/ingest")
+def email_alerts_ingest():
+    """One alert email from the owner's Gmail script, as JSON {id, from, subject, date, html}. Bearer key, no session."""
+    if (request.content_length or 0) > email_alerts.MAX_BYTES:
+        return jsonify({"error": "too large"}), 413
+    kind, _, key = (request.headers.get("Authorization") or "").partition(" ")
+    if kind.lower() != "bearer" or not email_alerts.key_ok(key.strip()):
+        return jsonify({"error": "bad key"}), 401
+    j = request.get_json(silent=True)
+    if not isinstance(j, dict):
+        return jsonify({"error": "expected a JSON object"}), 400
+    try:
+        return jsonify(email_alerts.ingest(j))
+    except Exception:     # one odd email must not block the ones behind it: 200 tells the script to move on
+        app.logger.exception("reading an alert email failed")
+        return jsonify({"status": "error"})
 
 
 @app.route("/engine")

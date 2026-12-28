@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, auctions, authenticity, db, facets, filters, images, memory, scoring, sorting, sources, translate, vision
+from . import alerts, auctions, authenticity, db, email_alerts, facets, filters, images, memory, scoring, sorting, sources, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -42,6 +42,13 @@ def fetch_all(watch):
             status[name] = f"blocked: {e}"
         except Exception as e:
             status[name] = f"error: {type(e).__name__}"
+    try:
+        mailed = email_alerts.for_watch(watch)      # last, so a listing also read from the marketplace itself wins
+    except Exception as e:
+        mailed, status["email alerts"] = [], f"error: {type(e).__name__}"
+    if mailed:
+        got += mailed
+        status["email alerts"] = f"ok ({len(mailed)})"
     return dedupe(got), status
 
 

@@ -61,6 +61,30 @@ US comps like Grailed and Poshmark; the seller's stated shipping (cheapest optio
 `DS_EBAY_ZIP`, default 10001) is used, and calculated-at-checkout shipping falls back to the watch's default.
 Only the seller name is stored, and the deletion webhook blanks it when eBay says that account was closed.
 
+## Email alerts: sites that can't be scanned (`dealsniper/email_alerts.py`)
+Some marketplaces refuse automated visits but will email you new matches for a saved search. A small Google Apps Script in
+your own Gmail sends those emails to `POST /email-alerts/ingest`, and the listings that fit a watch (its brand and
+must-include words) are scored on that watch's next scan, with an "email alert" pill on every page. Free: no mail
+service, no extra host.
+
+1. Turn on **email** alerts for your saved searches on the marketplaces.
+2. Log in as admin, open Settings > Email alerts (`/email-alerts`) and choose **Create my script**. The key inside is shown once
+   (only its hash is stored); **Replace my script** makes a new key and turns the old one off.
+3. Paste it into a new project at script.google.com, pick `setup`, press Run and approve. It then checks every 15 minutes.
+4. `/email-alerts` lists each email with how many listings were read. You can also upload one saved `.eml` there to try it.
+
+* **What sends email** (help pages, December 2026): eBay does by default; Vestiaire and Mercari can, in batches. Depop's saved
+  searches are push-only and Vinted documents no saved-search email. Fashionphile offers alerts
+  without naming the channel, and The RealReal's alert emails are unconfirmed. No marketplace documents its email's contents.
+* **Reading** follows the layout, not one site's template: the smallest part of the email around a price that also has a name
+  and a link. It was checked against a real eBay item email. Emails with photos but no prices can't be scored; they
+  show up as "had no price".
+* **Privacy.** The app has no mailbox access and stores only the listings and the email's subject line (admin-only). The feed is
+  public, so tracking links are never shown: a listing links to its clean page or, if the tracking link can't be followed
+  (robots.txt is honoured), to a search on that marketplace.
+* **Limits.** The marketplace pages are never requested, so a listing may have sold; it drops out after 5 days (`DS_EMAIL_DAYS`).
+  Email listings are never market comps. Import costs aren't added, because the emails don't say where an item ships from.
+
 ## Being polite
 Deal Sniper honours robots.txt (matched per RFC 9309: `*`/`$` wildcards, longest rule wins, as Google and Yahoo! JAPAN document), keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.
 
