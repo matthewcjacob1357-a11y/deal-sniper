@@ -23,7 +23,7 @@ function price(c,l){var e=el(c||'span',c==='div'?'pr':null);if(!l.auc||!l.auc.en
  var m=el('small','aucmeta',' est. final · bid '+money(l.auc.bid)+' · '+(l.auc.bids||0)+' bid'+(l.auc.bids===1?'':'s')+' · ');
  var s=secsLeft(l),t=el('span',s>0?'aucleft'+(s<3*3600?' soon':''):'aucleft bad',s>0?'ends in '+window.DS.left(s):'ended');if(s>0)t.setAttribute('data-ends',Math.floor(l.auc.ends_at));
  m.appendChild(t);e.appendChild(document.createTextNode(' '));e.appendChild(m);return e}
-function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size+(l.size_eq?' ('+l.size_eq+')':''):l.size_eq?'size '+l.size_eq:''].filter(Boolean).join(' · ')}
+function meta(l){return [l.gender==='mens'?"Men's":l.gender==='womens'?"Women's":l.gender==='unisex'?'Unisex':'',l.size?'size '+l.size+(l.size_eq?' ('+l.size_eq+')':''):l.size_eq?'size '+l.size_eq:'',l.via==='email'?'email alert':''].filter(Boolean).join(' · ')}
 function ago(t){var s=Math.max(0,(Date.now()-(t||0))/1000);return s<90?'just now':s<5400?Math.round(s/60)+'m ago':s<172800?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
 function tp(l){if(window.DS.dt(l)===(l.title||''))return null;var p=el('span','pill tr','EN');p.title='Original: '+l.title;return p}
 function link(l,c){var a=el('a',c,window.DS.dt(l)||l.url);if(window.DS.dt(l)!==(l.title||'')){a.title='Original: '+l.title}if(web(l.url)){a.href=l.url;a.target='_blank';a.rel='noopener'}return a}

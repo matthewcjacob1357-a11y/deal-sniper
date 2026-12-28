@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS translations (src TEXT PRIMARY KEY, en TEXT NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS alerts (id {PK}, ts REAL, watch_id INTEGER, listing_id TEXT, channel TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS rate_events (id {PK}, rkey TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS email_items (id TEXT PRIMARY KEY, platform TEXT, data TEXT, received_at REAL);
+CREATE TABLE IF NOT EXISTS email_log (
+  id TEXT PRIMARY KEY, platform TEXT, subject TEXT, received_at REAL, found INTEGER, unpriced INTEGER);
 CREATE INDEX IF NOT EXISTS ix_rate ON rate_events(rkey, kind, at);
 """
 

@@ -37,6 +37,13 @@ PLATFORM_TRUST.update({
     "Archive Reloaded": 0.9,  # single US archive seller
 })
 
+PLATFORM_TRUST.update({   # read from the owner's saved-search emails (dealsniper/email_alerts.py)
+    "The RealReal": 0.95, "Fashionphile": 0.95,   # authenticated consignment
+    "Vestiaire": 0.88,                            # authentication is optional on some orders
+    "Mercari": 0.85, "Depop": 0.8, "Vinted": 0.8,
+})
+
+
 def landed_cost(listing, watch, country="US"):
     """Extra cost to get an import to the buyer's door (0 for domestic listings): the shipping predictor's
     proxy/forwarder fees + international shipping (by estimated weight and size) + duty/tax for `country`.
