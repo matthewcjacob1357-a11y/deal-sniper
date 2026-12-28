@@ -31,7 +31,7 @@ SITES = {
     "vestiaire": _site("Vestiaire", ("vestiairecollective.com",), r"vestiairecollective\.com(/[^?#]*?-(\d{5,})\.shtml)",
                        "https://www.vestiairecollective.com{0}", "https://www.vestiairecollective.com/search/?q="),
     "therealreal": _site("The RealReal", ("therealreal.com",), r"therealreal\.com(/products/(?:[^/?#]+/)*([^/?#]+))",
-                         "https://www.therealreal.com{0}", "https://www.therealreal.com/shop?keywords="),
+                         "https://www.therealreal.com{0}", "https://www.therealreal.com/products?keywords="),
     "mercari": _site("Mercari", ("mercari.com",), r"mercari\.com(/(?:us/)?item/(m\d+))",
                      "https://www.mercari.com/us/item/{1}/", "https://www.mercari.com/search/?keyword="),
     "ebay": _site("eBay", ("ebay.com",), r"ebay\.com(/itm/(?:[^/?#]+/)?(\d{9,}))",
