@@ -61,6 +61,17 @@ US comps like Grailed and Poshmark; the seller's stated shipping (cheapest optio
 `DS_EBAY_ZIP`, default 10001) is used, and calculated-at-checkout shipping falls back to the watch's default.
 Only the seller name is stored, and the deletion webhook blanks it when eBay says that account was closed.
 
+### eBay UK, Germany, France and Italy
+The same keys also search eBay UK, DE, FR and IT (`ebay_intl` source) for items located there whose sellers ship to
+the US. Prices are converted to USD; the landed cost is the seller's own stated shipping to the US plus US duty
+(the shipping predictor estimates a tracked parcel by weight when no price is stated, and for visitors outside the
+US). These are imports, kept out of the US comp pool. Every watch with an eBay search gets the four sites once
+(`seeds_v6_ebay_intl`); new watches and image searches add them automatically. Each site is searched at most about
+hourly per query (`DS_EBAY_INTL_TTL`) and international calls stop for the day at `DS_EBAY_DAILY_CAP` (4,500) so the
+free 5,000-call quota is never exceeded; 12 watches use roughly 1,700 calls a day in total. Queries are in English,
+so model names (Geobasket, Ramones, Alpha SV) match best; generic words such as "coat" find fewer German/French/Italian
+listings.
+
 ## Being polite
 Deal Sniper honours robots.txt (matched per RFC 9309: `*`/`$` wildcards, longest rule wins, as Google and Yahoo! JAPAN document), keeps a 3-second gap per host, uses an identifying user agent with a contact URL and caches responses. It does no login scraping, proxies, captcha solving or fingerprint spoofing. Sources that block bots (Depop, Mercari, Vinted, Facebook, …) are listed as blocked rather than worked around. Public pages are rate-limited per hashed IP address.
 
