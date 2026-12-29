@@ -25,6 +25,7 @@ Deal Sniper is a Flask web app that finds underpriced authentic designer resale 
 
 ## Architecture Overview
 - `app.py` — Flask routes, template rendering, display cookies (`ds_layout`, `ds_img_size`, `ds_translate`), `/healthz`, `/feed.json`, `/api/search`.
+- `gunicorn.conf.py` + `app.start_background()` — Start every background thread in the gunicorn worker. Render runs gunicorn with `--preload`, so **never start a thread on import**: it would live in the master process, sharing no memory with the pages.
 - `poller.py` — Inline background poller (`DS_INLINE_POLLER=1`) that scans watches and runs non-blocking translation backfill.
 - `dealsniper/sources.py` — 11 active free scrapers:
   - Domestic US (used for market comps): **Grailed**, **Poshmark**, **2nd Street USA**

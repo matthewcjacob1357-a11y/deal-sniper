@@ -1252,23 +1252,32 @@ def _mem_sampler():
         time.sleep(0.5)
 
 
-threading.Thread(target=_mem_sampler, daemon=True).start()
-
-
 def _translate_paused():
     """The backfill stands down while a visitor search / scan photo analysis is running or just finished."""
     return memory.settling() or search.live_busy()
 
 
-if os.environ.get("DS_TRANSLATE_BACKFILL", "1") == "1" and translate.REMOTE:
-    threading.Thread(target=translate.backfill_loop, kwargs={"should_pause": _translate_paused},
-                     daemon=True, name="translate-backfill").start()
+_background = {"pid": None}
 
-if os.environ.get("DS_INLINE_POLLER") == "1":
-    threading.Thread(target=availability.loop, kwargs={"should_pause": memory.settling, "tight": vision.memory_tight},
-                     daemon=True, name="availability").start()
-    threading.Thread(target=_inline_poller, daemon=True).start()
+
+def start_background():
+    """Start the memory sampler, translation backfill, sold checks and poller, once per process.
+    Must run in the process that answers requests, because they share memory with it (search pauses, queued checks, "scanning…").
+    Render preloads the app (gunicorn --preload): threads started on import stay in the master process and the worker has
+    none. So gunicorn.conf.py calls this in the worker, and nothing starts on import."""
+    if _background["pid"] == os.getpid():
+        return
+    _background["pid"] = os.getpid()
+    threading.Thread(target=_mem_sampler, daemon=True).start()
+    if os.environ.get("DS_TRANSLATE_BACKFILL", "1") == "1" and translate.REMOTE:
+        threading.Thread(target=translate.backfill_loop, kwargs={"should_pause": _translate_paused},
+                         daemon=True, name="translate-backfill").start()
+    if os.environ.get("DS_INLINE_POLLER") == "1":
+        threading.Thread(target=availability.loop, kwargs={"should_pause": memory.settling, "tight": vision.memory_tight},
+                         daemon=True, name="availability").start()
+        threading.Thread(target=_inline_poller, daemon=True, name="poller").start()
 
 
 if __name__ == "__main__":
+    start_background()
     app.run(debug=False, port=int(os.environ.get("PORT", 5055)))
