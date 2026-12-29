@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
-<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser. The server only sees the links, to check what has sold.<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
+<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only. The server is sent the links to check what has sold.<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
 <section class="card toolbar"><div class="facets">
 <div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch data-suggest="filter" autocomplete="off"></div>
 <div><label for="sv-store">Marketplace</label><select id="sv-store" style="width:190px">{% with sel = none %}{% include "_stores.html" %}{% endwith %}</select></div>
