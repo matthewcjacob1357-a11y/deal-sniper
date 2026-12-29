@@ -103,6 +103,12 @@ Deal Sniper honours robots.txt (matched per RFC 9309: `*`/`$` wildcards, longest
 * Live auctions are scraped with their end time, current bid, bid count, watchers and any buy-now price. **Ending soon** in the nav opens the feed limited to live auctions (`auction=1`), soonest first (`sort=ends`); both work on every listing surface (feed, watch Leads/Flagged, image search, Saved, `/feed.json`, `/api/search`, gallery + table).
 * An auction's `price` is its **estimated final price**, so price filters, flip math, landed cost (duty on the item value) and the Authenticity Engine all use what you'd actually pay. The current bid, the low–high range and the reasoning are shown beside it. The estimate = current bid + a momentum uplift (bids and watchers, log scale; more time left, more room), pulled toward the median of Yahoo's own **closed-auction results** for the watch's query (robots-allowed `closedsearch`, one cached request per query every 6 h, same keyword/lookalike filter as the watch). A buy-now price caps it. Auction scores carry a confidence haircut (0.85 with closed comps, 0.7 without).
 
+## Sold and ended listings (`dealsniper/availability.py`)
+An auction disappears the moment it closes. Sold, deleted and closed items are found by re-reading item pages in the
+background (robots.txt respected, one request at a time per site): listings in the deal feed about every 2 hours, older ones that
+Image Search can still find once a day, and anything you open or have saved right away. They leave the feed, watches and
+search; Saved and the deal page label them "Sold", "Ended" or "No longer listed". Admin `/healthz` shows the counts.
+
 ## Browser extension (`extension/`)
 Scores the listing in the current tab from its title and the price you type, on any site. Install steps are in
 `extension/README.md`. It calls `POST /api/appraise` (`dealsniper/appraise.py`; 60 per hour per visitor, stores nothing), which

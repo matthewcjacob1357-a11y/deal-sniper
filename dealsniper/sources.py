@@ -573,7 +573,8 @@ def parse_rakuma(html, rate):
         url = re.search(r'href="(https://item\.fril\.jp/[0-9a-f]+)"', b)
         name = re.search(r'class="link_search_title"[^>]*>\s*<span>(.*?)</span>', b, re.S)
         yen = re.search(r'<span data-content="JPY">[^<]*</span><span data-content="(\d+)">', b)
-        if not (url and name and yen) or re.search(r"(?i)sold|売り切れ|売切", (re.search(
+        # 'SOLD OUT' is a ribbon over the photo (item-box__soldout_ribbon), older pages had it in the icon section
+        if not (url and name and yen) or "soldout_ribbon" in b or re.search(r"(?i)sold|売り切れ|売切", (re.search(
                 r'item-box__icon-section">(.*?)</div>', b, re.S) or [None, ""])[1]):
             continue
         img = re.search(r'data-original="(https://img\.fril\.jp/[^"]+)"', b) or re.search(r'<img src="(https://img\.fril\.jp/[^"]+)"', b)

@@ -1,11 +1,11 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
-<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only (nothing is sent to the server).<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
+<section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only. The server is sent the links to check what has sold.<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
 <section class="card toolbar"><div class="facets">
 <div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch data-suggest="filter" autocomplete="off"></div>
 <div><label for="sv-store">Marketplace</label><select id="sv-store" style="width:190px">{% with sel = none %}{% include "_stores.html" %}{% endwith %}</select></div>
 <div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:190px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label class="check" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc"> Live auctions</label>
-<button type="button" class="btn sec" id="sv-clear" style="margin-left:auto">Clear saved</button></div>
+<button type="button" class="btn sec" id="sv-dead" style="margin-left:auto" hidden></button><button type="button" class="btn sec" id="sv-clear">Clear saved</button></div>
 <div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></section>
 <div id="sv-empty" class="card empty sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
@@ -19,6 +19,13 @@ function money(p){return p==null?'—':'$'+Math.round(p).toLocaleString('en-US')
 /* live auction: price is the estimated final price; show the bid behind it and time left (ticks down via DS.tick) */
 function secsLeft(l){return l.auc&&l.auc.ends_at?l.auc.ends_at-Date.now()/1000:null}
 function live(l){var s=secsLeft(l);return s!==null&&s>0}
+/* sold / ended since it was saved: the server re-checks item pages (/api/listing_status); auctions end by the clock */
+var gone={};
+function dead(l){return gone[l.url]||(l.auc&&l.auc.ends_at&&secsLeft(l)<=0?'Ended':'')}
+function status(again){var urls=window.DS.load().map(function(l){return l.url});if(!urls.length)return;
+ fetch('{{ url_for("api_listing_status") }}',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':(document.querySelector('meta[name=csrf-token]')||{}).content||''},body:JSON.stringify({urls:urls})})
+ .then(function(r){return r.ok?r.json():null}).then(function(j){if(!j)return;if(JSON.stringify(j.gone)!==JSON.stringify(gone)){gone=j.gone;render()}
+  if(j.pending&&again)setTimeout(function(){status(again-1)},Math.min(60,10+5*j.pending)*1000)}).catch(function(){})}
 function price(c,l){var e=el(c||'span',c==='div'?'pr':null);if(!l.auc||!l.auc.ends_at){e.textContent=money(l.price);return e}
  var a=el('span','auc','~'+money(l.price));a.title='Estimated final price'+(l.auc.low!=null?', range '+money(l.auc.low)+'–'+money(l.auc.high):'');e.appendChild(a);
  var m=el('small','aucmeta',' est. final · bid '+money(l.auc.bid)+' · '+(l.auc.bids||0)+' bid'+(l.auc.bids===1?'':'s')+' · ');
@@ -31,16 +38,16 @@ function link(l,c){var a=el('a',c,window.DS.dt(l)||l.url);if(window.DS.dt(l)!==(
 function acts(l){var w=el('span','acts');w.setAttribute('data-l',JSON.stringify(l));var b=el('button','sv','♥');b.type='button';b.setAttribute('aria-pressed','true');w.appendChild(b);
  if(web(l.image)){var z=el('button','zm','⤢');z.type='button';z.title='Zoom photo';z.setAttribute('aria-label','Zoom photo');w.appendChild(z)}return w}
 function dl(l){return typeof l.deal==='string'&&l.deal.charAt(0)==='/'&&l.deal.charAt(1)!=='/'?l.deal:''}
-function card(l){var a=el('article','gc'),pw=el('div','phw'),ph=el('a','ph');if(dl(l)){ph.href=dl(l)}else if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',window.DS.dt(l));
+function card(l){var a=el('article','gc'+(dead(l)?' isgone':'')),pw=el('div','phw'),ph=el('a','ph');if(dl(l)){ph.href=dl(l)}else if(web(l.url)){ph.href=l.url;ph.target='_blank';ph.rel='noopener'}ph.setAttribute('aria-label',window.DS.dt(l));
  if(web(l.image)){var im=new Image();im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';ph.appendChild(im)}else ph.appendChild(el('span','noimg','No photo'));
- ph.appendChild(el('span','tl',l.platform||''));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
+ ph.appendChild(el('span','tl',l.platform||''));if(dead(l))ph.appendChild(el('span','tr gone',dead(l)));pw.appendChild(ph);pw.appendChild(acts(l));a.appendChild(pw);
  var bd=el('div','bd');bd.appendChild(link(l,'tt'));var tpp=tp(l);if(tpp)bd.appendChild(tpp);var mo=el('div','money'),to=el('div','tot',(l.auc&&l.auc.ends_at?'~':'')+money(l.price));to.appendChild(el('small',null,'price'));mo.appendChild(to);
  if(typeof l.profit==='number'){var pf=el('div','profit '+(l.profit>0?'up':'down'),(l.profit>0?'+':'')+money(l.profit));pf.appendChild(el('small',null,'profit when saved'));mo.appendChild(pf)}bd.appendChild(mo);bd.appendChild(price('div',l));bd.appendChild(el('div','mt',[meta(l),'saved '+ago(l.savedAt)].filter(Boolean).join(' · ')));
  var vb=el('div','vb'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';vb.appendChild(rm);if(dl(l)){var mr=el('a','more','Details →');mr.href=dl(l);vb.appendChild(mr)}bd.appendChild(vb);a.appendChild(bd);return a}
 function row(l){var tr=el('tr'),t0=el('td'),lw=el('span','lw');lw.setAttribute('data-l',JSON.stringify(l));
  if(web(l.image)){var b=el('button','zm thb');b.type='button';b.title='Zoom photo';b.setAttribute('aria-label','Zoom photo');var im=new Image();im.className='th';im.src=l.image;im.loading='lazy';im.alt='';im.referrerPolicy='no-referrer';b.appendChild(im);lw.appendChild(b)}
  t0.appendChild(lw);tr.appendChild(t0);
- var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);if(dl(l)){var md=el('a','more','Details →');md.href=dl(l);t1.appendChild(document.createTextNode(' '));t1.appendChild(md)}t1.appendChild(document.createElement('br'));var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
+ var t1=el('td');t1.appendChild(link(l));var tpr=tp(l);if(tpr)t1.appendChild(tpr);if(dl(l)){var md=el('a','more','Details →');md.href=dl(l);t1.appendChild(document.createTextNode(' '));t1.appendChild(md)}t1.appendChild(document.createElement('br'));if(dead(l)){tr.className='isgone';t1.appendChild(el('span','pill gone',dead(l)));t1.appendChild(document.createTextNode(' '))}var m=el('span','mut');m.textContent=[l.platform,meta(l)].filter(Boolean).join(' · ');t1.appendChild(m);tr.appendChild(t1);
  var tp_=el('td');tp_.appendChild(price(null,l));if(typeof l.profit==='number'){tp_.appendChild(document.createElement('br'));tp_.appendChild(el('span',l.profit>0?'good':'bad',(l.profit>0?'+':'')+money(l.profit)+' profit'))}tr.appendChild(tp_);tr.appendChild(el('td','mut',ago(l.savedAt)));
  var t4=el('td'),rm=el('button','btn sec','Remove');rm.type='button';rm.setAttribute('data-rm',l.url);rm.className='btn sec sm';t4.appendChild(rm);tr.appendChild(t4);return tr}
 function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){return (l.title||'')+' '+(l.en||'')+' '+(l.platform||'')},auc=$('sv-auc').checked,store=$('sv-store').value.toLowerCase(),fix=q?QM.correct(q,all.map(hay)):null,list=all.filter(function(l){return (!store||(l.platform||'').toLowerCase()===store)&&(!auc||live(l))&&QM.matches(hay(l),fix||q)});
@@ -50,6 +57,7 @@ function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){ret
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s')+(fix?' for “'+fix+'”':'');
  ship(list);
+ var nd=all.filter(dead).length;$('sv-dead').hidden=!nd;$('sv-dead').textContent='Remove '+nd+' sold or ended';$('sv-clear').style.marginLeft=nd?'':'auto';
  $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
  gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}
 /* shipping + import estimate to this device's delivery country (same predictor as the feed) */
@@ -63,6 +71,7 @@ function ship(list){if(!list.length)return;var seq=++shipSeq;
 $('sv-q').addEventListener('input',render);$('sv-sort').addEventListener('change',render);$('sv-auc').addEventListener('change',render);$('sv-store').addEventListener('change',render);
 $('sv-clear').addEventListener('click',function(){if(window.DS.load().length&&confirm('Remove all saved listings from this browser?'))window.DS.put([])});
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-rm]');if(b){var u=b.getAttribute('data-rm');window.DS.put(window.DS.load().filter(function(x){return x.url!==u}))}});
-document.addEventListener('ds:saved',render);document.addEventListener('DOMContentLoaded',render);   /* window.DS comes from the script at the end of <body> */
+document.addEventListener('ds:saved',render);document.addEventListener('DOMContentLoaded',function(){render();status(5)});
+$('sv-dead').addEventListener('click',function(){window.DS.put(window.DS.load().filter(function(l){return !dead(l)}))});   /* window.DS comes from the script at the end of <body> */
 })();
 </script>{% endblock %}
