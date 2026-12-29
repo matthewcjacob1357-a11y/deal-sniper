@@ -915,6 +915,27 @@ REGION = {"Grailed": "US", "Poshmark": "US", "eBay": "US", "2nd Street USA": "US
           "Rakuma": "JP", "Bunjang": "KR", "VSP": "CA", "eBay UK": "UK", "eBay DE": "DE", "eBay FR": "FR", "eBay IT": "IT",
           "TreFac Style": "JP", **{s["platform"]: s["region"] for s in SHOPIFY_SHOPS.values()}}
 
+
+
+def scanned_stores():
+    """[(platform name, label)] of every store that is scanned, for the store filters."""
+    return [(p, p if r == "US" else f"{p} ({r})") for p, r in REGION.items() if not p.startswith("eBay") or ebay_enabled()]
+
+
+# source key -> platform names its listings carry (a store filter only asks the sources that can answer it)
+_SRC_PLATFORMS = {"grailed": ("Grailed",), "poshmark": ("Poshmark",), "yahoojp": ("Yahoo JP",), "yahoojp_brand": ("Yahoo JP",),
+                  "ebay": ("eBay",), "ebay_intl": tuple(p for _, p in EBAY_INTL.values()), "secondstreet": ("2nd Street USA",),
+                  "rakuma": ("Rakuma",), "bunjang": ("Bunjang",), "vsp": ("VSP",), "trefac": ("TreFac Style",),
+                  **{k: (s["platform"],) for k, s in SHOPIFY_SHOPS.items()}}
+
+
+def queries_for(queries, platform):
+    """The live queries that can return listings from `platform` (all of them when no store is chosen)."""
+    if not platform:
+        return queries
+    return {k: v for k, v in queries.items() if platform.lower() in (p.lower() for p in _SRC_PLATFORMS.get(k, ()))}
+
+
 # Checked live 2026-12-11 from the box; shown in the UI so nobody expects more.
 STATUS = {
     "yahoojp": ("live", "Yahoo! Auctions Japan search (robots-allowed): buy-now items, plus live auctions priced at an estimated final price (bids, time left, Yahoo closed-auction results); JPY->USD; scored with landed cost, kept out of the US comp pool."),

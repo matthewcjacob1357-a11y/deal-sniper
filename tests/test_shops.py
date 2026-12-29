@@ -187,3 +187,61 @@ def test_pages_name_the_new_shops(tmpdb):
             assert name in html, (path, name)
     assert "width=800" in A.hires("https://shop.kind.co.jp/cdn/shop/files/a_1.jpg?v=1&width=400")
     assert "/w480/" in A.hires("https://www.trefac.jp/image/item/1/w400/1_01.jpeg")
+
+
+# ------------------------------------------------------------------ store filter (UI & filter parity)
+STORES = ("Kindal", "TreFac Style", "Archive Reloaded", "Marrkt")
+
+
+def _listing(i, platform, price=100):
+    return {"platform": platform, "id": f"{platform}-{i}", "title": f"Rick Owens leather jacket no{i}", "price": price + i, "shipping": 0.0,
+            "currency": "USD", "condition": "Used", "url": f"https://x.example/{platform.replace(' ', '')}/{i}", "image": "",
+            "seller": f"s{i}", "location": "", "listed_at": "", "extra": "", "comp": platform == "Grailed"}
+
+
+@pytest.fixture
+def client(tmpdb):
+    import app as A
+    from dealsniper import scan
+    wid = tmpdb.save_watch({"name": "RO", "niche": "outerwear", "query": "jacket", "must_include": "jacket", "sources": {},
+                            "resell_platform": "grailed", "min_discount": 0.1, "min_profit": 1, "min_confidence": 0.1})
+    scan.run_watch(tmpdb.get_watch(wid), analyse_images=False, send_alerts=False,
+                   listings=[_listing(i, "Grailed", 900) for i in range(10)] + [_listing(20, "Kindal", 300), _listing(21, "Marrkt", 300)])
+    c = A.app.test_client()
+    c.wid = wid
+    return c
+
+
+def test_store_menu_lists_every_store_on_every_page(client):
+    for path in ("/", f"/watch/{client.wid}", f"/watch/{client.wid}?tab=flagged", "/search", "/saved"):
+        html = client.get(path).get_data(as_text=True)
+        for s in STORES + ("Grailed", "Rakuma"):
+            assert f'<option value="{s}"' in html, (path, s)
+
+
+def test_store_filter_on_feed_watch_and_json(client):
+    for path in ("/", f"/watch/{client.wid}"):
+        html = client.get(path + "?platform=kindal").get_data(as_text=True)
+        assert "x.example/Kindal/20" in html and "x.example/Marrkt" not in html and "x.example/Grailed" not in html
+        assert '<option value="Kindal" selected' in html and "Marketplace: kindal" in html
+        assert 'type="hidden" name="platform"' not in html                  # the menu itself carries it
+    assert "Clear all" in client.get(f"/watch/{client.wid}?tab=flagged&platform=Kindal").get_data(as_text=True)
+    for q in ("", "&q=leather"):
+        j = client.get("/feed.json?platform=Kindal" + q).get_json()
+        rows = j["deals"]
+        assert rows and {r["platform"] for r in rows} == {"Kindal"} and j["filters"]["platform"] == "Kindal"
+
+
+def test_store_filter_in_search(client, monkeypatch):
+    j = client.post("/api/search", json={"hint": "rick owens jacket", "platform": "Marrkt"}).get_json()
+    assert {r["platform"] for r in j["results"]} == {"Marrkt"}
+    asked = []
+
+    def run(name, params):
+        asked.append(name)
+        return [{**_listing(i, "Kindal"), "image": f"https://img.example/{i}.jpg"} for i in range(20)]
+    plan = {**search.plan_live({}, "Rick Owens jacket"), "facets": facets.parse_args({"platform": "Kindal"})}
+    cands, _ = search.live_candidates(None, plan, run=run, feat=lambda u: search._NO_PHOTO, budget=5)
+    assert asked == ["kindal"] and len(cands) == search.LIVE_PER_SOURCE    # only that store is asked, with a full share
+    assert {p for ps in sources._SRC_PLATFORMS.values() for p in ps} == set(sources.REGION)
+    assert set(search._SRC_FN) == set(sources._SRC_PLATFORMS)

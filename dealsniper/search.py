@@ -17,7 +17,7 @@ import numpy as np
 
 from . import auctions, authenticity, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
 from .fetch import Blocked
-from .sources import SHOPIFY_SHOPS, SOURCES, ebay_enabled
+from .sources import SHOPIFY_SHOPS, SOURCES, ebay_enabled, queries_for
 
 LIVE_MAX = 24            # thumbnails embedded per live search
 LIVE_PER_SOURCE = 14
@@ -322,7 +322,7 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
     Returns (candidates with features, info)."""
     t0 = time.time()
     deadline = t0 + budget
-    queries = plan.get("queries") or {}
+    queries = queries_for(plan.get("queries") or {}, (plan.get("facets") or {}).get("platform"))
     # the thumbnail budget (= RAM/latency) stays `limit` however many sources run
     # (the first sources get the remainder, so no slot is wasted)
     share, extra = divmod(limit, max(1, len(queries)))

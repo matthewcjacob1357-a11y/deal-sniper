@@ -1,10 +1,11 @@
-{% set nfx = (1 if fc.min_price is not none else 0) + (1 if fc.max_price is not none else 0) + (1 if fc.gender else 0) + (1 if fc.size else 0) + (1 if fc.auction else 0) %}<form method="get" class="facets" action="{{ request.path }}"{% if nfx %} data-open="1"{% endif %}>
+{% set nfx = (1 if fc.min_price is not none else 0) + (1 if fc.max_price is not none else 0) + (1 if fc.gender else 0) + (1 if fc.size else 0) + (1 if fc.auction else 0) + (1 if fc.platform else 0) %}<form method="get" class="facets" action="{{ request.path }}"{% if nfx %} data-open="1"{% endif %}>
 {% for k, v in keep_args() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
 <div class="f-q"><label for="f-q" title="Tips: -word leaves something out, &quot;exact phrase&quot;, jacket OR coat">Search <span class="mut">· -word leaves out · press /</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="Title, brand or seller" maxlength="80" data-qsearch data-suggest="submit" autocomplete="off"></div>
 <button type="button" class="btn sec fbtn" aria-expanded="{{ 'true' if nfx else 'false' }}">Filters{% if nfx %} <span class="n">{{ nfx }}</span>{% endif %}</button>
 <div class="fx">
 <div><label for="f-min">Min $</label><input id="f-min" name="min_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.min_price|num }}" placeholder="0" class="w-num"></div>
 <div><label for="f-max">Max $</label><input id="f-max" name="max_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.max_price|num }}" placeholder="any" class="w-num"></div>
+<div><label for="f-store">Marketplace</label><select id="f-store" name="platform" class="w-size">{% with sel = fc.platform %}{% include "_stores.html" %}{% endwith %}</select></div>
 <div><label for="f-gender">Gender</label><select id="f-gender" name="gender" class="w-sel"><option value="">All</option>{% for g in ('mens','womens','unisex') %}<option value="{{ g }}" {{ 'selected' if fc.gender == g }}>{{ gender_labels[g] }}</option>{% endfor %}</select></div>
 <div><label for="f-size" title="e.g. M · 42 · US 9 · 27cm · KR 270">Size</label><input id="f-size" name="size" value="{{ fc.size }}" list="size-list" placeholder="M · 42 · US 9 · 27cm" class="w-size" autocomplete="off"></div>
 <label class="check" title="Only listings that say the gender"><input type="checkbox" name="strict" value="1" {{ 'checked' if fc.strict }}> Stated gender</label>

@@ -9,7 +9,7 @@ from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
 from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, suggest, tagger, taxonomy, translate, vision
-from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled
+from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled, scanned_stores
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
 if _PROD and not (os.environ.get("DS_SECRET_KEY") and os.environ.get("DS_IP_SALT")):
@@ -157,7 +157,7 @@ VIEWS = ("gallery", "table")
 IMG_SIZES = ("standard", "large", "xl")
 DEFAULT_VIEW, DEFAULT_IMG = "gallery", "large"
 DISPLAY_MAX_AGE = 365 * 86400
-FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction")
+FACET_KEYS = ("gender", "size", "strict", "unk", "q", "min_price", "max_price", "auction", "platform")
 PAGE_LINKS = (("index", "Deal feed"), ("ending_soon", "Ending soon"), ("visual_search", "Search"), ("watches", "Watches"),
               ("engine", "Engine"), ("new_watch", "+ Watch"), ("sources", "Sources"))
 
@@ -223,6 +223,15 @@ def hires(u):
     return u
 
 
+def store_groups():
+    """[(group, [(platform, label)])] for the store filter: every scanned store, listed even before it has a deal, then
+    the ones that only arrive through alert emails."""
+    scanned = scanned_stores()
+    known = {p.lower() for p, _ in scanned}
+    mail = sorted({s["platform"] for s in email_alerts.SITES.values() if s["platform"].lower() not in known})
+    return [("Scanned stores", sorted(scanned, key=lambda x: x[1].lower())), ("From your alert emails", [(p, p) for p in mail])]
+
+
 @app.context_processor
 def ctx():
     def sort_header(key, label=None):
@@ -241,11 +250,11 @@ def ctx():
         """Removable active-filter chips for the current page: [{label, href}] (each href drops just that filter)."""
         fc = facets.parse_args(request.args)
         out = []
-        niche, platform = request.args.get("niche"), request.args.get("platform")
+        niche = request.args.get("niche")
         if request.endpoint == "index" and niche:
             out.append({"label": f"Category: {niche}", "href": href(niche=None)})
-        if request.endpoint == "index" and platform:
-            out.append({"label": f"Marketplace: {platform}", "href": href(platform=None)})
+        if fc["platform"]:
+            out.append({"label": f"Marketplace: {fc['platform']}", "href": href(platform=None)})
         if fc["gender"]:
             out.append({"label": facets.GENDER_LABELS[fc["gender"]] + (" (stated only)" if fc["strict"] else ""),
                         "href": href(gender=None, strict=None)})
@@ -260,9 +269,9 @@ def ctx():
         return out
 
     def clear_all_href():
-        return href(niche=None, platform=None, **{k: None for k in FACET_KEYS})
+        return href(niche=None, **{k: None for k in FACET_KEYS})
     ds_view, ds_img = display_prefs()
-    return {"chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
+    return {"store_groups": store_groups(), "chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
             "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
@@ -415,14 +424,10 @@ def logout():
 def index():
     niche = request.args.get("niche")
     fc = facets.parse_args(request.args)
-    deals = scan.search_deals(fc) if fc["q"] else scan.top_deals(None, limit=400 if facets.active(fc) else 150)
+    deals = scan.search_deals(fc) if fc["q"] else scan.top_deals(None, limit=400 if facets.active(fc) else 150, platform=fc["platform"])
     watches = {w["id"]: w for w in db.get_watches()}
     if niche:
         deals = [d for d in deals if d.get("niche") == niche]
-    platforms = sorted({d["platform"] for d in deals})
-    platform = request.args.get("platform")
-    if platform:
-        deals = [d for d in deals if d["platform"] == platform]
     deals = facets.apply(deals, fc)
     if not fc["q"]:
         deals = deals[:150]
@@ -438,12 +443,12 @@ def index():
         nf = c.execute("SELECT COUNT(*) AS n FROM listings WHERE verdict=?", (authenticity.NOISE,)).fetchone()["n"]
     best, best_label = ([], "") if (chips_active(fc) or request.args.get("sort")) else best_today(deals)
     return render_template("index.html", deals=deals, best=best, best_label=best_label, watches=list(watches.values()), niche=niche, sort=sort, sdir=sdir,
-                           platforms=platforms, platform=platform, count=len(deals), qfix=facets.corrected(fc),
+                           count=len(deals), qfix=facets.corrected(fc),
                            running=_running, nq=q, nf=nf)
 
 
 def chips_active(fc):
-    return facets.active(fc) or bool(request.args.get("niche") or request.args.get("platform"))
+    return facets.active(fc) or bool(request.args.get("niche"))
 
 
 @app.route("/watches")
@@ -947,7 +952,7 @@ def settings():
 
 def _filters_json(f):
     return {"gender": f["gender"] or None, "size": f["size"] or None, "q": f["q"] or None,
-            "min_price": f["min_price"], "max_price": f["max_price"], "auction": bool(f.get("auction"))}
+            "min_price": f["min_price"], "max_price": f["max_price"], "auction": bool(f.get("auction")), "platform": f["platform"] or None}
 
 
 def _json_titles(rows):
@@ -969,12 +974,9 @@ def _json_titles(rows):
 def feed():
     f = facets.parse_args(request.args)
     limit = min(100, request.args.get("limit", 50, type=int))
-    platform = request.args.get("platform") or None
     wid, min_score = request.args.get("watch", type=int), request.args.get("min_score", 0, type=float)
     rows = scan.search_deals(f, wid, min_score=min_score) if f["q"] else \
-        scan.top_deals(wid, limit=400 if (facets.active(f) or platform) else limit, min_score=min_score)
-    if platform:
-        rows = [r for r in rows if (r.get("platform") or "").lower() == platform.lower().replace("+", " ")]
+        scan.top_deals(wid, limit=400 if facets.active(f) else limit, min_score=min_score, platform=f["platform"])
     rows = facets.apply(rows, f)
     if not f["q"]:
         rows = rows[:limit]
