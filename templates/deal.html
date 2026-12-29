@@ -4,9 +4,10 @@
 <div class="dealgrid">
 <div class="dphoto card">{% if r.image|httpurl %}<img src="{{ r.image|httpurl|hires }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="noimg">No photo</span>{% endif %}{% include "_acts.html" %}</div>
 <div class="dmain">
-<div class="dtags"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span>{% if r.is_alert %}<span class="pill on">ALERT</span>{% endif %}{% if m.get('discount') is not none and m.get('discount') > 0 %}<span class="pill on">{{ m.get('discount')|pct }} under market</span>{% endif %}</div>
+<div class="dtags">{% if r.gone %}<span class="pill gone">{{ gone_labels[r.gone] }}</span>{% endif %}<span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span>{% if r.is_alert %}<span class="pill on">ALERT</span>{% endif %}{% if m.get('discount') is not none and m.get('discount') > 0 %}<span class="pill on">{{ m.get('discount')|pct }} under market</span>{% endif %}</div>
 <h1 class="h1 dtitle">{{ r|dtitle }}</h1>{% if r|translated %}<p class="mut" style="margin:4px 0 0">Original: {{ r.title }}</p>{% endif %}
 <p class="mut" style="margin:8px 0 0">{{ r.condition or '—' }}{% if r.gender in ('mens','womens','unisex') %} · {{ r.gender|glabel }}{% endif %}{% include "_size.html" %}{% if r.seller %} · seller {{ r.seller }}{% endif %}{% if r.location %} · {{ r.location }}{% endif %}</p>
+{% if r.gone %}<p class="gonenote">{{ {"sold": "This item has sold.", "ended": "This auction has ended.", "removed": "The seller took this listing down."}[r.gone] }} It no longer shows in the deal feed or search.</p>{% endif %}
 <div class="dmoney">
 <div><span class="k">Total to your door</span><div class="tot">{% if r.auction and r.auction.ends_at %}~{% endif %}{{ tot|money }}</div><div class="pr">{% include "_price.html" %}</div></div>
 {% if m.get('market') is not none %}<div><span class="k">Expected profit</span><div class="profit big {{ 'up' if (m.get('net_profit') or 0) > 0 else 'down' }}">{{ '+' if (m.get('net_profit') or 0) > 0 }}{{ m.get('net_profit')|money }}</div><div class="mut">{{ m.get('roi')|pct }} ROI selling on {{ m.get('sell_on') }}</div></div>{% endif %}

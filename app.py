@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, suggest, tagger, taxonomy, translate, vision
+from dealsniper import alerts, appraise, auctions, authenticity, availability, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, suggest, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled, scanned_stores
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -274,7 +274,7 @@ def ctx():
     return {"store_groups": store_groups(), "chips": chips, "clear_all_href": clear_all_href, "page_links": PAGE_LINKS, "endpoint": request.endpoint, "ds_view": ds_view, "ds_img": ds_img, "ds_tr": translate_pref(), "ds_country": country_pref(),
             "ds_country_name": shipping.COUNTRIES[country_pref()][0], "is_admin": is_admin(), "clip": vision.clip_available(), "sort_header": sort_header,
             "sort_columns": sorting.COLUMNS, "src_labels": LABELS, "region": REGION, "href": href,
-            "keep_args": keep_args, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
+            "keep_args": keep_args, "gone_labels": availability.LABELS, "sort_defaults": {k: d for k, (_, d) in sorting.SEARCH_COLUMNS.items()}, "fc": facets.parse_args(request.args), "gender_labels": facets.GENDER_LABELS,
             "size_suggestions": facets.SIZE_SUGGESTIONS, "size_js": facets.js_config(), "query_js": query.js_config(), "sorted_by": sorting.parse(request.args)[0], "csrf_token": csrf_token()}
 
 
@@ -458,7 +458,7 @@ def watches():
     with db.conn() as c:
         counts = {r["watch_id"]: r["n"] for r in c.execute(
             "SELECT l.watch_id, COUNT(*) AS n FROM listings l JOIN watches w ON w.id=l.watch_id "
-            "WHERE l.ok=1 AND l.score>0 AND l.last_seen >= w.last_scan - 3600 GROUP BY l.watch_id").fetchall()}
+            f"WHERE l.ok=1 AND l.score>0 AND {availability.live_sql('l.')} AND l.last_seen >= w.last_scan - 3600 GROUP BY l.watch_id").fetchall()}
     return render_template("watches.html", ws=ws, counts=counts, running=_running)
 
 
@@ -469,10 +469,12 @@ def deal(wid, lid):
     with db.conn() as c:
         r = c.execute("SELECT l.*, w.name AS watch, w.niche AS niche FROM listings l JOIN watches w ON w.id=l.watch_id "
                       "WHERE l.watch_id=? AND l.id=?", (wid, lid)).fetchone() or abort(404)
+    if not r["gone"]:
+        availability.want(r["url"])     # someone is looking at it: re-check it now
     scan.load_rows([r])
     shipping.localize([r], country_pref(), {wid: w})
     m = r.get("math") or {}
-    r["is_alert"] = bool(m.get("market")) and scoring.is_alert(m, w)
+    r["is_alert"] = not r["gone"] and bool(m.get("market")) and scoring.is_alert(m, w)
     return render_template("deal.html", r=r, m=m, w=w, q=r.get("ship"), fee_label=scoring.FEES.get(m.get("sell_on") or "", {}).get("label"))
 
 
@@ -489,7 +491,7 @@ def watch(wid):
     w = db.get_watch(wid) or abort(404)
     tab = "flagged" if request.args.get("tab") == "flagged" else "deals"
     with db.conn() as c:
-        rows = c.execute("SELECT * FROM listings WHERE watch_id=? AND last_seen >= ? ORDER BY COALESCE(score,-1) DESC, COALESCE(auth_score,-1) DESC",
+        rows = c.execute(f"SELECT * FROM listings WHERE watch_id=? AND last_seen >= ? AND {availability.live_sql()} ORDER BY COALESCE(score,-1) DESC, COALESCE(auth_score,-1) DESC",
                          (wid, (w.get("last_scan") or 0) - 3600)).fetchall()
         base = scoring.baseline(scoring.comp_pool(db.comp_rows(c, wid), w), w.get("ask_to_sale"))
         refs = c.execute("SELECT id, source, image_url FROM refs WHERE watch_id=? ORDER BY id", (wid,)).fetchall()
@@ -1057,6 +1059,17 @@ def api_ship_quote():
     return jsonify({"country": country, "country_name": shipping.COUNTRIES[country][0], "quotes": out})
 
 
+@app.post("/api/listing_status")
+def api_listing_status():
+    """Which of these saved listings have sold or ended ({urls: [...]}, up to 500). The Saved page uses it. Listings not
+    checked in the last hour are queued; `pending` says how many, so the page can ask again."""
+    j = request.get_json(silent=True)
+    urls = j.get("urls") if isinstance(j, dict) else None
+    urls = [u for u in urls if isinstance(u, str) and len(u) <= 500][:500] if isinstance(urls, list) else []
+    found, pending = availability.statuses(urls)
+    return jsonify({"gone": {u: availability.LABELS[s] for u, s in found.items() if s in availability.LABELS}, "pending": pending})
+
+
 def _num_or_none(v):
     try:
         f = float(v)
@@ -1196,7 +1209,7 @@ def _health_detail():
             "db": "postgres" if db.IS_PG else "sqlite", "clip_model": vision.clip_available(),
             "clip_loaded": vision._sess is not None, "rss_mb": rss, "peak_rss_mb": peak,
             "listings": n, "scanning": sorted(_running), "search_active": memory.search_active(),
-            "translate": translate.stats(),
+            "translate": translate.stats(), "availability": availability.stats() if dbok else None,
             "ebay": {"keys": ebay_enabled(), "deletion_webhook": bool(os.environ.get("EBAY_VERIFICATION_TOKEN"))}}
 
 
@@ -1252,6 +1265,8 @@ if os.environ.get("DS_TRANSLATE_BACKFILL", "1") == "1" and translate.REMOTE:
                      daemon=True, name="translate-backfill").start()
 
 if os.environ.get("DS_INLINE_POLLER") == "1":
+    threading.Thread(target=availability.loop, kwargs={"should_pause": lambda: memory.settling() or vision.memory_tight()},
+                     daemon=True, name="availability").start()
     threading.Thread(target=_inline_poller, daemon=True).start()
 
 

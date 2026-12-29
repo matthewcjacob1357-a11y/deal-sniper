@@ -90,6 +90,8 @@ a.pill:hover{color:var(--txt);border-color:var(--line2);text-decoration:none}
 .pill.on{border-color:transparent;background:var(--acc-soft);color:var(--acc)}
 .pill.src{padding:0 7px;font-size:11px;background:var(--card2);border-color:transparent;color:var(--mut)}
 .pill.tr{font-size:10px;line-height:1.5;padding:0 6px;margin-left:6px;cursor:help;vertical-align:middle;opacity:.85}
+.pill.gone,.gc .tr.gone{background:var(--bad);border-color:transparent;color:#160203;font-weight:600}.gonenote{margin:14px 0 0;padding:10px 14px;border:1px solid var(--bad);border-radius:var(--r-sm)}
+.isgone img{filter:grayscale(1);opacity:.45}.isgone .tt,.isgone .money,.isgone .pr{opacity:.6}.btn[hidden]{display:none}
 .pill .dot,.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);display:inline-block;flex:none}
 .pill .dot.on{background:var(--acc)}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:6px;margin:4px 4px 0 0;background:var(--card2);color:var(--mut);line-height:1.5}
@@ -381,7 +383,7 @@ function toggle(l){var a=load(),i=a.map(function(x){return x.url}).indexOf(l.url
 /* live auctions: "ends in 2h 5m" counts down in place ([data-ends] = epoch seconds) */
 function left(s){s=Math.max(0,Math.floor(s));var dd=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return dd?dd+'d '+h+'h':h?h+'h '+m+'m':Math.max(1,m)+'m'}
 function tick(){var now=Date.now()/1000;[].forEach.call(document.querySelectorAll('[data-ends]'),function(e){var s=+e.getAttribute('data-ends')-now;
- if(s<=0){e.textContent='ended';e.className='aucleft bad';e.removeAttribute('data-ends')}else{e.textContent='ends in '+left(s);e.classList.toggle('soon',s<3*3600)}})}
+ if(s<=0){e.textContent='ended';e.className='aucleft bad';e.removeAttribute('data-ends');var g=e.closest('.gc,tr');if(g)g.classList.add('isgone')}else{e.textContent='ends in '+left(s);e.classList.toggle('soon',s<3*3600)}})}
 setInterval(tick,30000);
 window.DS={dt:dt,load:load,put:put,sync:sync,toggle:toggle,lof:lof,left:left,tick:tick,zoom:function(l,f){openZoom(l,f)}};
 window.addEventListener('storage',function(e){if(e.key===SK){sync();document.dispatchEvent(new CustomEvent('ds:saved'))}});

@@ -2,7 +2,7 @@
 Authenticity Engine, update the (clean-only) comp pool, score, and alert."""
 import logging, json, os, re, time
 
-from . import alerts, auctions, authenticity, db, email_alerts, facets, filters, images, memory, scoring, sorting, sources, translate, vision
+from . import alerts, auctions, authenticity, availability, db, email_alerts, facets, filters, images, memory, scoring, sorting, sources, translate, vision
 from .fetch import Blocked
 from .sources import SOURCES
 
@@ -140,7 +140,8 @@ def estimate_auctions(watch, listings, status, now, closed=None):
 
 def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=True, closed=None):
     now = now or time.time()
-    if listings is None:
+    fetched_live = listings is None
+    if fetched_live:
         _mem(watch, "start")
         listings, status = fetch_all(watch)
         _mem(watch, f"fetched {len(listings)}")
@@ -194,14 +195,14 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                           (l["feat"]["phash"], l["platform"], l.get("seller") or "", l["id"], l["image"], now))
             p = prev.get(l["id"])
             c.execute("""INSERT INTO listings(watch_id,id,platform,title,price,shipping,condition,size,comp,url,image,
-                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender,title_en,auction)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       seller,location,listed_at,first_seen,last_seen,ok,reason,last_price,auth_score,verdict,reasons,ref_sim,gender,title_en,auction,ends_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(watch_id,id) DO UPDATE SET price=excluded.price, shipping=excluded.shipping,
                        title=excluded.title, condition=excluded.condition, image=excluded.image,
                        last_seen=excluded.last_seen, ok=excluded.ok, reason=excluded.reason,
                        last_price=excluded.last_price, auth_score=excluded.auth_score, verdict=excluded.verdict,
                        reasons=excluded.reasons, ref_sim=excluded.ref_sim, comp=excluded.comp, gender=excluded.gender, size=excluded.size,
-                       auction=excluded.auction,
+                       auction=excluded.auction, ends_at=excluded.ends_at,
                        title_en=CASE WHEN excluded.title_en<>'' THEN excluded.title_en
                        WHEN listings.title=excluded.title THEN listings.title_en ELSE '' END""",
                       (watch["id"], l["id"], l["platform"], l["title"], l["price"], l.get("shipping"),
@@ -209,7 +210,8 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
                        l.get("image"), l.get("seller"), l.get("location"), l.get("listed_at"), now, now, int(ok),
                        reason, p["price"] if p else l["price"], v["score"], v["verdict"], json.dumps(v["reasons"]),
                        v["ref_sim"], facets.infer_gender(l), l.get("title_en") or "",
-                       json.dumps(l["auction"]) if auctions.info(l) else None))
+                       json.dumps(l["auction"]) if auctions.info(l) else None,
+                       l["auction"]["ends_at"] if auctions.info(l) else None))
             l["_ok"], l["_comp"] = ok, is_comp
         pool = scoring.comp_pool(db.comp_rows(c, watch["id"]), watch)
         base = scoring.baseline(pool, watch.get("ask_to_sale"))
@@ -253,6 +255,8 @@ def run_watch(watch, send_alerts=True, listings=None, now=None, analyse_images=T
         c.execute("UPDATE watches SET last_scan=?, last_status=? WHERE id=?", (now, json.dumps(status), watch["id"]))
     _mem(watch, "saved")
     STAGE["s"] = "idle"
+    if send_alerts and fetched_live:    # never alert about something that has just sold
+        new_deals = [d for d in new_deals if availability.check(d[0]["url"], fresh=True) not in availability.LABELS]
     sent = []
     for l, m, why, v in new_deals:
         if send_alerts:
@@ -272,7 +276,7 @@ def search_deals(f, wid=None, limit=400, min_score=0):
     columns, then loads the full rows of the matches. Fixes misspellings in f (facets.fix_q)."""
     sql = ("SELECT l.watch_id, l.id, l.title, l.title_en, l.seller, l.platform, l.price FROM listings l JOIN watches w ON w.id=l.watch_id "
            "WHERE l.ok=1 AND l.score>?" + (" AND l.watch_id=?" if wid else "") +
-           " AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?")
+           f" AND {availability.live_sql('l.')} AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?")
     with db.conn() as c:
         rows = c.execute(sql, [min_score, *([wid] if wid else []), TEXT_ROWS]).fetchall()
     return top_deals(wid, limit, min_score, only=match_ids(rows, f, limit))
@@ -307,7 +311,7 @@ def top_deals(wid=None, limit=50, min_score=0, only=None, platform=None):
         q += f" AND l.id IN ({','.join('?' * len(ids))})"
         args += ids
         limit = TEXT_ROWS     # the same listing can sit in several watches; the pairs are checked below
-    q += " AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?"
+    q += f" AND {availability.live_sql('l.')} AND l.last_seen >= w.last_scan - 3600 ORDER BY COALESCE(l.score,-1) DESC LIMIT ?"
     args.append(limit)
     with db.conn() as c:
         rows = c.execute(q, args).fetchall()
@@ -321,6 +325,7 @@ def load_rows(rows, now=None):
     for r in rows:
         r["math"] = json.loads(r.get("math") or "{}")
         r["reasons"] = json.loads(r.get("reasons") or "[]")
+        r["gone"] = availability.state(r, now)
         a = r.get("auction")
         r["auction"] = json.loads(a) if isinstance(a, str) and a else (a if isinstance(a, dict) else None)
     return auctions.annotate(rows, now)

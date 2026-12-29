@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 import numpy as np
 
-from . import auctions, authenticity, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
+from . import auctions, authenticity, availability, db, facets, filters, images, memory, product_import as pi, query, scan, shipping, sorting, tagger, taxonomy, translate, vision
 from .fetch import Blocked
 from .sources import SHOPIFY_SHOPS, SOURCES, ebay_enabled, queries_for
 
@@ -108,7 +108,7 @@ def indexed_candidates(days=30, include_quarantined=False):
     since = time.time() - days * 86400
     q = ("SELECT l.watch_id, l.id, l.platform, l.title, l.price, l.condition, l.size, l.url, l.image, l.seller, "
          "l.verdict, l.auth_score, l.reasons, l.score, l.gender, l.title_en, l.auction, l.location, i.emb, i.phash, i.dhash, i.color "
-         "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ?")
+         "FROM listings l JOIN images i ON i.url = l.image WHERE l.last_seen >= ? AND " + availability.live_sql("l."))
     with db.conn() as c:
         rows = c.execute(q, (since,)).fetchall()
     best = {}
@@ -308,7 +308,8 @@ def live_candidates(qf, plan, budget=TOTAL_BUDGET, run=_run_source, feat=_feat, 
     try:
         if vision.memory_tight() and (memory.trim() or 0) >= vision.SOFT_LIMIT_MB:
             raise SearchError("The free server is busy scanning right now; try again in a minute or use 'Indexed only'.")
-        return _live_candidates(qf, plan, budget, run, feat, limit)
+        found, info = _live_candidates(qf, plan, budget, run, feat, limit)
+        return availability.drop_gone(found), info
     finally:
         LIVE_LOCK.release()
         memory.search_finished()
@@ -409,7 +410,7 @@ def text_indexed(text, days=30, include_quarantined=False, limit=TEXT_K):
     skip = [authenticity.NOISE] + ([] if include_quarantined else [authenticity.QUARANTINE])
     with db.conn() as c:
         rows = c.execute("SELECT watch_id, id, title, title_en, seller, platform, price FROM listings WHERE last_seen >= ? "
-                         f"AND COALESCE(verdict,'') NOT IN ({','.join('?' * len(skip))}) ORDER BY COALESCE(score,-1) DESC LIMIT ?",
+                         f"AND {availability.live_sql()} AND COALESCE(verdict,'') NOT IN ({','.join('?' * len(skip))}) ORDER BY COALESCE(score,-1) DESC LIMIT ?",
                          (time.time() - days * 86400, *skip, scan.TEXT_ROWS)).fetchall()
         only = scan.match_ids(rows, {"q": text, "q_used": text}, limit)
         if not only:

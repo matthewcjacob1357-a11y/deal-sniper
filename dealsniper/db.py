@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS listings (
   auth_score REAL, verdict TEXT, reasons TEXT, ref_sim REAL, gender TEXT,
   PRIMARY KEY (watch_id, id));
 CREATE INDEX IF NOT EXISTS ix_listings_score ON listings(watch_id, score);
+CREATE INDEX IF NOT EXISTS ix_listings_url ON listings(url);
 CREATE TABLE IF NOT EXISTS images (
   url TEXT PRIMARY KEY, phash TEXT, dhash TEXT, color TEXT, studio REAL, qc REAL, aspect REAL,
   emb {BLOB}, thumb {BLOB}, fetched_at REAL, error TEXT);
@@ -160,11 +161,18 @@ def init():
 
 def _migrate(c):
     """Columns added after the first deploy (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
-    for col, decl in (("gender", "TEXT"), ("title_en", "TEXT DEFAULT ''"), ("auction", "TEXT")):
+    for col, decl in (("gender", "TEXT"), ("title_en", "TEXT DEFAULT ''"), ("auction", "TEXT"),
+                      ("ends_at", "REAL"), ("gone", "TEXT"), ("gone_at", "REAL"), ("checked_at", "REAL")):
+        decl = decl.replace("REAL", "DOUBLE PRECISION") if IS_PG else decl
         if IS_PG:
             c.execute(f"ALTER TABLE listings ADD COLUMN IF NOT EXISTS {col} {decl}")
         elif not any(r["name"] == col for r in c.execute("PRAGMA table_info(listings)").fetchall()):
             c.execute(f"ALTER TABLE listings ADD COLUMN {col} {decl}")
+    # auctions stored before ends_at existed (availability.py hides them once it passes)
+    for r in c.execute("SELECT watch_id, id, auction FROM listings WHERE auction IS NOT NULL AND ends_at IS NULL").fetchall():
+        ends = (json.loads(r["auction"] or "null") or {}).get("ends_at")
+        if ends:
+            c.execute("UPDATE listings SET ends_at=? WHERE watch_id=? AND id=?", (ends, r["watch_id"], r["id"]))
     # Shipping predictor (2026-12): import_ship used to default to a flat $35 for every watch; that default now
     # means "auto estimate" (NULL). Once only, so a value someone types in later is kept.
     if not c.execute("SELECT v FROM settings WHERE k='mig_import_ship_auto'").fetchone():

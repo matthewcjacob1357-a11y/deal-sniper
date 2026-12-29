@@ -6,7 +6,7 @@ right now; it is cached for a few minutes and reads only titles, so it stays che
 import threading, time
 from functools import lru_cache
 
-from . import db, query, taxonomy
+from . import availability, db, query, taxonomy
 
 # Garments worth suggesting after a brand ("Rick Owens " -> "Rick Owens jacket"), most searched first
 AFTER_BRAND = ("jacket", "hoodie", "sneakers", "t-shirt", "boots", "jeans", "pants", "sweater", "coat", "bag", "shorts", "shirt")
@@ -62,7 +62,7 @@ def live_counts():
     try:
         with db.conn() as c:
             rows = c.execute("SELECT l.title FROM listings l JOIN watches w ON w.id=l.watch_id WHERE l.ok=1 AND l.score>0 "
-                             "AND l.last_seen >= w.last_scan - 3600 ORDER BY l.score DESC LIMIT 1500").fetchall()
+                             f"AND {availability.live_sql('l.')} AND l.last_seen >= w.last_scan - 3600 ORDER BY l.score DESC LIMIT 1500").fetchall()
         for r in rows:
             t = r["title"] or ""
             for key in {taxonomy.find_brand(t), taxonomy.find_category(t)} - {None}:
