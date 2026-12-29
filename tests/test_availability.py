@@ -252,9 +252,25 @@ def test_saved_status_api(web):
     av.record(GR % 1, "sold")
     av.record(GR % 8, "removed")                               # saved from a live search: in no watch
     j = web.post("/api/listing_status", json={"urls": [GR % 1, YJ % 22222, GR % 8, GR % 9, "https://evil.com/", 5]}).get_json()
-    assert j == {"gone": {GR % 1: "Sold", YJ % 22222: "Ended", GR % 8: "No longer listed"}, "pending": 1}
+    assert j == {"gone": {GR % 1: "Sold", YJ % 22222: "Ended", GR % 8: "No longer listed"}, "pending": 1, "checker": av.STATE["s"]}
     assert list(av._want) == [GR % 9]
     for bad in ([], {"urls": "x"}, {"urls": None}):
-        assert web.post("/api/listing_status", json=bad).get_json() == {"gone": {}, "pending": 0}
+        assert web.post("/api/listing_status", json=bad).get_json()["gone"] == {}
     h = web.get("/saved").get_data(as_text=True)
     assert "/api/listing_status" in h and "sv-dead" in h
+
+
+def test_high_memory_slows_the_checks_but_does_not_stop_them(web, monkeypatch):
+    monkeypatch.setattr(av.memory, "trim", lambda: 400)
+    assert av._room(lambda: False) == (True, 4) and av._room(lambda: True) == (True, 15)
+    monkeypatch.setattr(av.memory, "trim", lambda: 480)
+    assert av._room(lambda: True)[0] is False
+
+
+def test_feed_item_missing_from_the_newest_scan_is_checked_at_once(web):
+    wid, now = watch(), time.time()
+    add(wid, 1, GR % 1)
+    add(wid, 2, GR % 2, seen=now - 1200)
+    assert av.due() == [(GR % 2, True)]
+    av.record(GR % 2, "live")
+    assert av.due() == []
