@@ -1067,7 +1067,7 @@ def api_listing_status():
     urls = j.get("urls") if isinstance(j, dict) else None
     urls = [u for u in urls if isinstance(u, str) and len(u) <= 500][:500] if isinstance(urls, list) else []
     found, pending = availability.statuses(urls)
-    return jsonify({"gone": {u: availability.LABELS[s] for u, s in found.items() if s in availability.LABELS}, "pending": pending, "checker": availability.STATE["s"]})
+    return jsonify({"gone": {u: availability.LABELS[s] for u, s in found.items() if s in availability.LABELS}, "pending": pending, "checker": availability.checker()})
 
 
 def _num_or_none(v):

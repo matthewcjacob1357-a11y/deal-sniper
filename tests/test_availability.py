@@ -252,7 +252,7 @@ def test_saved_status_api(web):
     av.record(GR % 1, "sold")
     av.record(GR % 8, "removed")                               # saved from a live search: in no watch
     j = web.post("/api/listing_status", json={"urls": [GR % 1, YJ % 22222, GR % 8, GR % 9, "https://evil.com/", 5]}).get_json()
-    assert j == {"gone": {GR % 1: "Sold", YJ % 22222: "Ended", GR % 8: "No longer listed"}, "pending": 1, "checker": av.STATE["s"]}
+    assert j == {"gone": {GR % 1: "Sold", YJ % 22222: "Ended", GR % 8: "No longer listed"}, "pending": 1, "checker": av.checker()}
     assert list(av._want) == [GR % 9]
     for bad in ([], {"urls": "x"}, {"urls": None}):
         assert web.post("/api/listing_status", json=bad).get_json()["gone"] == {}
@@ -274,3 +274,18 @@ def test_feed_item_missing_from_the_newest_scan_is_checked_at_once(web):
     assert av.due() == [(GR % 2, True)]
     av.record(GR % 2, "live")
     assert av.due() == []
+
+
+def test_checker_says_where_it_is_stuck(monkeypatch):
+    import threading
+    stop = threading.Event()
+
+    def stuck_here():
+        stop.wait(10)
+    t = threading.Thread(target=stuck_here, daemon=True)
+    t.start()
+    monkeypatch.setattr(av, "STATE", {"s": "choosing what to check", "at": time.time() - 90, "thread": t})
+    assert av.checker().startswith("choosing what to check for 90s in ") and "stuck_here" in av.checker()
+    stop.set()
+    t.join()
+    assert "thread stopped" in av.checker()

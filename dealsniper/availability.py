@@ -11,7 +11,7 @@ Three layers:
 Rows are hidden, not deleted: a sold item's price is still a good market comp, and Saved / the deal page can say "Sold".
 Only another check of the item page brings a listing back (some shops keep sold items in their search results).
 """
-import collections, json, logging, re, threading, time, urllib.error
+import collections, json, logging, os, re, sys, threading, time, traceback, urllib.error
 
 from . import db, memory
 from .fetch import Blocked, get
@@ -45,7 +45,7 @@ _want = collections.OrderedDict()   # urls visitors are looking at, checked befo
 _seen = collections.OrderedDict()   # url -> (status, time): also covers saved live-search results that are in no watch
 _cooldown, _missing = {}, collections.Counter()
 _lock = threading.Lock()
-STATE = {"s": "off"}             # what loop() is doing, shown by /api/listing_status and /healthz
+STATE = {"s": "off", "at": 0.0, "thread": None}             # what loop() is doing, shown by /api/listing_status and /healthz
 HARD_MB = 460                    # stop reading pages above this (the free instance dies at 512)
 
 
@@ -240,6 +240,25 @@ def drop_gone(rows):
 
 
 # ------------------------------------------------------------------ background loop
+def _set(s):
+    STATE.update(s=s, at=time.time())
+
+
+def checker():
+    """What the loop is doing. Stuck on one step for a minute: also the functions it is in (names only, no data)."""
+    s, thread = STATE["s"], STATE["thread"]
+    if thread is None:
+        return s
+    if not thread.is_alive():
+        return f"{s} (thread stopped)"
+    age = time.time() - STATE["at"]
+    if age < 60:
+        return s
+    frame = sys._current_frames().get(thread.ident)
+    where = [f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_stack(frame)[-6:]] if frame else []
+    return f"{s} for {age:.0f}s in {' > '.join(where)}"
+
+
 def _room(tight):
     """(may read a page, seconds to wait after it). A page needs a few MB, so high memory slows checks, not stops them:
     this process can idle above the photo-analysis limit for hours."""
@@ -249,33 +268,39 @@ def _room(tight):
 
 
 def loop(should_pause=lambda: False, tight=lambda: False, delay=20, idle=60, sleep=time.sleep):
+    STATE["thread"] = threading.current_thread()
+    _set("starting")
+    log.warning("availability: loop started")
     sleep(delay)                        # let the boot settle, then catch up on whatever sold while the server slept
     queue, refill = collections.deque(), 0
     while True:
         try:
             if should_pause():
-                STATE["s"] = "waiting for a search"
+                _set("waiting for a search")
                 sleep(5)
                 continue
             ok, gap = _room(tight)
             if not ok:
-                STATE["s"] = "waiting for memory"
+                _set("waiting for memory")
                 sleep(gap)
                 continue
             with _lock:
                 item = (_want.popitem(last=False)[0], False) if _want else None
             if not item:
                 if not queue and time.time() >= refill:
+                    _set("choosing what to check")
+                    t0 = time.time()
                     queue.extend(due())
+                    log.warning("availability: %d to check, chosen in %.1fs", len(queue), time.time() - t0)
                     refill = time.time() + (0 if queue else idle)
                 item = queue.popleft() if queue else None
-            STATE["s"] = f"checking {platform_of(item[0])}" if item else "idle"
+            _set(f"checking {platform_of(item[0])}" if item else "idle")
             if item:
                 check(*item)
             sleep(gap if item else 2)
         except Exception as e:
             log.warning("availability loop: %s", e)
-            STATE["s"] = f"error: {type(e).__name__}"
+            _set(f"error: {type(e).__name__}")
             queue.clear()
             sleep(idle)
 
@@ -285,5 +310,5 @@ def stats():
         hidden = {r["gone"]: r["n"] for r in c.execute("SELECT gone, COUNT(*) AS n FROM listings WHERE gone IS NOT NULL GROUP BY gone")}
         ended = c.execute("SELECT COUNT(*) AS n FROM listings WHERE gone IS NULL AND ends_at<=?", (time.time(),)).fetchone()["n"]
         checked = c.execute("SELECT COUNT(*) AS n FROM listings WHERE checked_at>=?", (time.time() - 86400,)).fetchone()["n"]
-    return {"hidden": hidden, "auctions_ended": ended, "checked_24h": checked, "queued": len(_want), "state": STATE["s"],
+    return {"hidden": hidden, "auctions_ended": ended, "checked_24h": checked, "queued": len(_want), "state": checker(),
             "paused": sorted(p for p, t in _cooldown.items() if t > time.time())}
