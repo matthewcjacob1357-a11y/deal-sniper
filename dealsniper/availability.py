@@ -13,7 +13,7 @@ Only another check of the item page brings a listing back (some shops keep sold 
 """
 import collections, json, logging, re, threading, time, urllib.error
 
-from . import db
+from . import db, memory
 from .fetch import Blocked, get
 from .sources import SHOPIFY_SHOPS
 
@@ -45,6 +45,8 @@ _want = collections.OrderedDict()   # urls visitors are looking at, checked befo
 _seen = collections.OrderedDict()   # url -> (status, time): also covers saved live-search results that are in no watch
 _cooldown, _missing = {}, collections.Counter()
 _lock = threading.Lock()
+STATE = {"s": "off"}             # what loop() is doing, shown by /api/listing_status and /healthz
+HARD_MB = 460                    # stop reading pages above this (the free instance dies at 512)
 
 
 # ------------------------------------------------------------------ what the pages say
@@ -181,8 +183,9 @@ def due(limit=BATCH, now=None):
                 continue
             tier = 2
         else:
-            known = max(seen, checked) if r["platform"] in _SCAN_PROVES_LIVE else checked
             feed = r["ok"] and (r["score"] or 0) > 0 and seen >= (r["last_scan"] or 0) - 3600
+            missed = seen < (r["last_scan"] or 0) - 1      # not in the newest scan: may have just sold, so look now
+            known = max(seen, checked) if r["platform"] in _SCAN_PROVES_LIVE and not (feed and missed) else checked
             if now - known < (FEED_EVERY if feed else INDEX_EVERY):
                 continue
             tier = 0 if feed else 1
@@ -237,13 +240,27 @@ def drop_gone(rows):
 
 
 # ------------------------------------------------------------------ background loop
-def loop(should_pause=lambda: False, delay=20, gap=4, idle=60, sleep=time.sleep):
+def _room(tight):
+    """(may read a page, seconds to wait after it). A page needs a few MB, so high memory slows checks, not stops them:
+    this process can idle above the photo-analysis limit for hours."""
+    if not tight():
+        return True, 4
+    return (memory.trim() or 0) < HARD_MB, 15
+
+
+def loop(should_pause=lambda: False, tight=lambda: False, delay=20, idle=60, sleep=time.sleep):
     sleep(delay)                        # let the boot settle, then catch up on whatever sold while the server slept
     queue, refill = collections.deque(), 0
     while True:
         try:
             if should_pause():
+                STATE["s"] = "waiting for a search"
                 sleep(5)
+                continue
+            ok, gap = _room(tight)
+            if not ok:
+                STATE["s"] = "waiting for memory"
+                sleep(gap)
                 continue
             with _lock:
                 item = (_want.popitem(last=False)[0], False) if _want else None
@@ -252,11 +269,13 @@ def loop(should_pause=lambda: False, delay=20, gap=4, idle=60, sleep=time.sleep)
                     queue.extend(due())
                     refill = time.time() + (0 if queue else idle)
                 item = queue.popleft() if queue else None
+            STATE["s"] = f"checking {platform_of(item[0])}" if item else "idle"
             if item:
                 check(*item)
             sleep(gap if item else 2)
         except Exception as e:
             log.warning("availability loop: %s", e)
+            STATE["s"] = f"error: {type(e).__name__}"
             queue.clear()
             sleep(idle)
 
@@ -266,5 +285,5 @@ def stats():
         hidden = {r["gone"]: r["n"] for r in c.execute("SELECT gone, COUNT(*) AS n FROM listings WHERE gone IS NOT NULL GROUP BY gone")}
         ended = c.execute("SELECT COUNT(*) AS n FROM listings WHERE gone IS NULL AND ends_at<=?", (time.time(),)).fetchone()["n"]
         checked = c.execute("SELECT COUNT(*) AS n FROM listings WHERE checked_at>=?", (time.time() - 86400,)).fetchone()["n"]
-    return {"hidden": hidden, "auctions_ended": ended, "checked_24h": checked, "queued": len(_want),
+    return {"hidden": hidden, "auctions_ended": ended, "checked_24h": checked, "queued": len(_want), "state": STATE["s"],
             "paused": sorted(p for p, t in _cooldown.items() if t > time.time())}

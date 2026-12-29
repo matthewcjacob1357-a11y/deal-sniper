@@ -1067,7 +1067,7 @@ def api_listing_status():
     urls = j.get("urls") if isinstance(j, dict) else None
     urls = [u for u in urls if isinstance(u, str) and len(u) <= 500][:500] if isinstance(urls, list) else []
     found, pending = availability.statuses(urls)
-    return jsonify({"gone": {u: availability.LABELS[s] for u, s in found.items() if s in availability.LABELS}, "pending": pending})
+    return jsonify({"gone": {u: availability.LABELS[s] for u, s in found.items() if s in availability.LABELS}, "pending": pending, "checker": availability.STATE["s"]})
 
 
 def _num_or_none(v):
@@ -1265,7 +1265,7 @@ if os.environ.get("DS_TRANSLATE_BACKFILL", "1") == "1" and translate.REMOTE:
                      daemon=True, name="translate-backfill").start()
 
 if os.environ.get("DS_INLINE_POLLER") == "1":
-    threading.Thread(target=availability.loop, kwargs={"should_pause": lambda: memory.settling() or vision.memory_tight()},
+    threading.Thread(target=availability.loop, kwargs={"should_pause": memory.settling, "tight": vision.memory_tight},
                      daemon=True, name="availability").start()
     threading.Thread(target=_inline_poller, daemon=True).start()
 
