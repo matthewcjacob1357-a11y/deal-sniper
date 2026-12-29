@@ -184,6 +184,22 @@ for _s in SEEDS:
     _s["sources"] = {**shop_sources(_s), **_s["sources"]}
 
 
+def own_shop_sources(w):
+    """v7: the shop sources for a watch someone made on the site, from the words it already uses (its VSP search has the
+    English words and brand, its Yahoo! Auctions JP search the Japanese ones), like the watch form does for a new watch."""
+    src = w.get("sources") or {}
+    en, brand = (src.get("vsp") or {}).get("query"), (src.get("vsp") or {}).get("brand")
+    if not (en and brand):
+        return {}
+    out = {"marrkt": {"query": en, "brand": brand}}
+    if "golden goose" not in en.lower():                 # Archive Reloaded doesn't carry it
+        out["archivereloaded"] = {"query": en, "brand": brand}
+    jp = (src.get("yahoojp") or {}).get("query")
+    if jp:
+        out.update({k: {"query": jp, "brand": brand} for k in ("kindal", "trefac")})
+    return out
+
+
 def ebay_source(name):
     q = EBAY_V5.get(name)
     return {"query": q[0], "brand": _B[q[1]]} if q else None
@@ -250,6 +266,19 @@ def seed(db):
             if new:
                 db.save_watch({"sources": {**src, **new}}, w["id"])
         db.set_setting("seeds_v6_shops", "1")
+    if db.get_setting("seeds_v7_own_watches") != "1":
+        starters, todo = {s["name"] for s in SEEDS}, []
+        for w in db.get_watches():
+            src = dict(w.get("sources") or {})
+            new = {} if w["name"] in starters else {k: v for k, v in own_shop_sources(w).items() if k not in src}
+            if new:
+                todo.append((w["id"], src, new))
+        # what each watch scanned before, so it can be put back; written first and never replaced by a re-run
+        if not db.get_setting("own_watch_sources_before_v7"):
+            db.set_setting("own_watch_sources_before_v7", json.dumps({str(i): src for i, src, _ in todo}, ensure_ascii=False))
+        for i, src, new in todo:
+            db.save_watch({"sources": {**src, **new}}, i)
+        db.set_setting("seeds_v7_own_watches", "1")
     add_ebay(db)
     add_ebay_intl(db)
     return added
