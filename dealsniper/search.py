@@ -203,6 +203,9 @@ def plan_live(tags=None, hint="", product=None):
         queries["trefac"] = {"query": q_jp, "brand": brx}
         for k, s in SHOPIFY_SHOPS.items():
             queries[k] = {"query": q_jp if s["lang"] == "jp" else q_en, "brand": brx}
+    # the shops are too broad to ask without a known brand, unless the visitor picked that one store (_live_candidates)
+    by_store = {k: {"query": q, **({"brand": brx} if brx else {})} for k, q in
+                [("vsp", q_en), ("trefac", q_jp), *((k, q_jp if s["lang"] == "jp" else q_en) for k, s in SHOPIFY_SHOPS.items())] if q}
     if q_en and info and ebay_enabled():          # eBay keyword search is too broad without a brand
         queries["ebay"] = {"query": q_en, "brand": brx}
         queries["ebay_intl"] = {"query": q_en, "brand": brx}
@@ -214,7 +217,7 @@ def plan_live(tags=None, hint="", product=None):
     detected = tagger.describe({**tags, "brand": None}) if tags else ""
     return {"brand": (info or {}).get("brand"), "brand_info": info, "brand_source": brand_src, "suspect_brand": suspect,
             "category": cat, "category_source": cat_src, "color": color, "keywords": keywords,
-            "q_en": q_en, "q_jp": q_jp, "queries": queries, "detected": detected,
+            "q_en": q_en, "q_jp": q_jp, "queries": queries, "by_store": by_store, "detected": detected,
             "niche": cdef[5] if cdef else "other"}
 
 
@@ -322,11 +325,12 @@ def _live_candidates(qf, plan, budget, run, feat, limit):
     Returns (candidates with features, info)."""
     t0 = time.time()
     deadline = t0 + budget
-    queries = queries_for(plan.get("queries") or {}, (plan.get("facets") or {}).get("platform"))
+    store = (plan.get("facets") or {}).get("platform")
+    queries = queries_for(plan.get("queries") or {}, store) or (queries_for(plan.get("by_store") or {}, store) if store else {})
     # the thumbnail budget (= RAM/latency) stays `limit` however many sources run
     # (the first sources get the remainder, so no slot is wasted)
     share, extra = divmod(limit, max(1, len(queries)))
-    quota = {n: max(1, min(LIVE_PER_SOURCE, share + (i < extra))) for i, n in enumerate(queries)}
+    quota = {n: max(1, min(limit if store else LIVE_PER_SOURCE, share + (i < extra))) for i, n in enumerate(queries)}
     src = {_pool.submit(run, n, p): n for n, p in queries.items()}
     imgs, status, seen, fetched = {}, {}, set(), 0
     try:
