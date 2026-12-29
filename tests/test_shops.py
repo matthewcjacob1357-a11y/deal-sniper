@@ -103,6 +103,13 @@ def test_trefac_page():
     assert sources.parse_trefac("", 0.0065) == []
 
 
+def test_trefac_reads_the_items_whose_photo_loads_later():
+    """Only the first 12 of the 90 items on a page have a plain <img src>; the rest are lazy-loaded (data-src)."""
+    l, = sources.parse_trefac(fx("trefac_lazy.html"), 0.0065)
+    assert l["title"].startswith("DRKSHDW") and l["price"] == round(82500 * 0.0065, 2)
+    assert l["image"] == "https://www.trefac.jp/image/item/3059002621932136/w400/3059002621932136_01_0215w.jpeg"
+
+
 def test_trefac_fetch(monkeypatch):
     seen = []
     monkeypatch.setattr(sources, "get", lambda url, **k: seen.append(url) or fx("trefac_rick.html").encode())
@@ -267,6 +274,26 @@ def test_store_filter_in_search(client, monkeypatch):
         return [{**_listing(i, "Kindal"), "image": f"https://img.example/{i}.jpg"} for i in range(20)]
     plan = {**search.plan_live({}, "Rick Owens jacket"), "facets": facets.parse_args({"platform": "Kindal"})}
     cands, _ = search.live_candidates(None, plan, run=run, feat=lambda u: search._NO_PHOTO, budget=5)
-    assert asked == ["kindal"] and len(cands) == search.LIVE_PER_SOURCE    # only that store is asked, with a full share
+    assert asked == ["kindal"] and len(cands) == 20    # only that store is asked, with a full share
     assert {p for ps in sources._SRC_PLATFORMS.values() for p in ps} == set(sources.REGION)
     assert set(search._SRC_FN) == set(sources._SRC_PLATFORMS)
+
+
+def test_picking_one_store_searches_it_without_a_brand_and_shows_more(client):
+    asked = {}
+
+    def run(name, params):
+        asked[name] = params
+        return [{**_listing(i, "TreFac Style"), "url": f"https://x.example/t/{i}", "id": f"t{i}",
+                 "image": f"https://img.example/{i}.jpg"} for i in range(60)]
+    go = lambda hint, platform: search.live_candidates(
+        None, {**search.plan_live({}, hint), "facets": facets.parse_args({"platform": platform})}, run=run,
+        feat=lambda u: search._NO_PHOTO, budget=5, limit=search.TEXT_LIVE_MAX)[0]
+    assert len(go("jacket", "TreFac Style")) == 60 and set(asked) == {"trefac"}      # all of them, not 14
+    assert asked["trefac"] == {"query": search.plan_live({}, "jacket")["q_jp"]}
+    asked.clear()
+    go("jacket", "Marrkt")
+    assert asked == {"marrkt": {"query": "jacket"}}
+    asked.clear()
+    go("jacket", "")
+    assert asked and not set(NEW) & set(asked)                                       # all stores: still only with a brand

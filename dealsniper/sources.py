@@ -524,7 +524,7 @@ def parse_trefac(html, rate):
     out = []
     for b in html.split('<li class="p-itemlist_item">')[1:]:
         url = re.search(r'href="(https://www\.trefac\.jp/store/\d+/c(\d+)/)"', b)
-        img = re.search(r'<img src="(https://www\.trefac\.jp/image/item/[^"]+)"\s+alt="([^"]*)"', b)
+        img = re.search(r'<img (?:data-)?src="(https://www\.trefac\.jp/image/item/[^"]+)"\s+alt="([^"]*)"', b)
         yen = re.search(r'class="p-price2_\w+">\s*[￥¥]([\d,]+)', b)
         if not (url and img and yen) or re.search(r"(?i)>\s*(?:sold ?out|売り切れ|売切れ?|完売)\s*<", b):
             continue
