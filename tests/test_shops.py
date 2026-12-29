@@ -178,6 +178,31 @@ def test_seed_migration_is_one_off_and_never_overwrites(tmpdb):
     assert tmpdb.get_watch(wid) == w                                         # one-off
 
 
+def test_own_watches_get_the_shops_once_and_can_be_undone(tmpdb):
+    brx = "margiela|マルジェラ"
+    own = {**seeds.SEEDS[0], "name": "Maison Margiela hoodie", "must_include": "hoodie|パーカー", "sources": {
+        "grailed": {"paths": ["maison-margiela/tops"]}, "yahoojp": {"query": "マルジェラ パーカー"},
+        "vsp": {"query": "Maison Margiela hoodie", "brand": brx}, "marrkt": {"query": "mine"}}}
+    wid = tmpdb.save_watch(own)
+    goose = tmpdb.save_watch({**own, "name": "Golden Goose sneakers", "sources": {
+        "vsp": {"query": "Golden Goose sneakers", "brand": "golden ?goose"}}})
+    plain = tmpdb.save_watch({**own, "name": "No brand", "sources": {"grailed": {"paths": ["x"]}}})
+    before = tmpdb.get_watch(wid)
+    seeds.seed(tmpdb)
+    w = tmpdb.get_watch(wid)
+    assert w["sources"] == {**own["sources"], "kindal": {"query": "マルジェラ パーカー", "brand": brx},
+                            "trefac": {"query": "マルジェラ パーカー", "brand": brx},
+                            "archivereloaded": {"query": "Maison Margiela hoodie", "brand": brx}}
+    assert {k: v for k, v in w.items() if k != "sources"} == {k: v for k, v in before.items() if k != "sources"}
+    assert set(tmpdb.get_watch(goose)["sources"]) == {"vsp", "marrkt"}       # Archive Reloaded has no Golden Goose; no JP words
+    assert tmpdb.get_watch(plain)["sources"] == {"grailed": {"paths": ["x"]}}
+    saved = json.loads(tmpdb.get_setting("own_watch_sources_before_v7"))
+    assert saved[str(wid)] == own["sources"] and str(plain) not in saved
+    tmpdb.save_watch({"sources": saved[str(wid)]}, wid)                      # put back by hand...
+    seeds.seed(tmpdb)
+    assert tmpdb.get_watch(wid)["sources"] == own["sources"]                 # ...and it stays that way
+
+
 def test_pages_name_the_new_shops(tmpdb):
     import app as A
     c = A.app.test_client()
