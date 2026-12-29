@@ -1,6 +1,6 @@
 {% set nfx = (1 if fc.min_price is not none else 0) + (1 if fc.max_price is not none else 0) + (1 if fc.gender else 0) + (1 if fc.size else 0) + (1 if fc.auction else 0) + (1 if fc.platform else 0) %}<form method="get" class="facets" action="{{ request.path }}"{% if nfx %} data-open="1"{% endif %}>
 {% for k, v in keep_args() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-<div class="f-q"><label for="f-q" title="Tips: -word leaves something out, &quot;exact phrase&quot;, jacket OR coat">Search <span class="mut">· -word leaves out · press /</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="Title, brand or seller" maxlength="80" data-qsearch autocomplete="off"></div>
+<div class="f-q"><label for="f-q" title="Tips: -word leaves something out, &quot;exact phrase&quot;, jacket OR coat">Search <span class="mut">· -word leaves out · press /</span></label><input id="f-q" name="q" type="search" value="{{ fc.q }}" placeholder="Title, brand or seller" maxlength="80" data-qsearch data-suggest="submit" autocomplete="off"></div>
 <button type="button" class="btn sec fbtn" aria-expanded="{{ 'true' if nfx else 'false' }}">Filters{% if nfx %} <span class="n">{{ nfx }}</span>{% endif %}</button>
 <div class="fx">
 <div><label for="f-min">Min $</label><input id="f-min" name="min_price" type="number" min="0" step="any" inputmode="decimal" value="{{ fc.min_price|num }}" placeholder="0" class="w-num"></div>

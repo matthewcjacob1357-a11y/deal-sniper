@@ -1,12 +1,12 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
 <section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only (nothing is sent to the server).<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
 <section class="card toolbar"><div class="facets">
-<div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch data-suggest="filter" autocomplete="off"></div>
 <div><label for="sv-store">Marketplace</label><select id="sv-store" style="width:190px">{% with sel = none %}{% include "_stores.html" %}{% endwith %}</select></div>
 <div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:190px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label class="check" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc"> Live auctions</label>
 <button type="button" class="btn sec" id="sv-clear" style="margin-left:auto">Clear saved</button></div>
-<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div><div id="sv-there"></div></section>
+<div class="activebar"><span class="mut" id="sv-count" aria-live="polite">Showing 0 saved listings</span></div></section>
 <div id="sv-empty" class="card empty sv-empty" style="display:none">Nothing saved yet. Tap the ♡ on any listing in the <a href="{{ url_for('index') }}">deal feed</a>, a watch or <a href="{{ url_for('visual_search') }}">image search</a> to keep it here.</div>
 <div class="v-gal"><div class="gal" id="sv-gal"></div></div>
 <div class="card v-table" id="sv-tbl"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Saved</th><th></th></tr></thead><tbody id="sv-rows"></tbody></table></div>
@@ -49,13 +49,9 @@ function render(){var all=window.DS.load(),q=$('sv-q').value,hay=function(l){ret
  else if(q.trim()||$('sv-sort').value==='price')list=list.slice().sort(function(a,b){return(a.price==null?1/0:a.price)-(b.price==null?1/0:b.price)||0});   /* a text search puts low prices first, as on the feed */
  gal.textContent='';rows.textContent='';list.forEach(function(l){gal.appendChild(card(l));rows.appendChild(row(l))});
  $('sv-count').textContent='Showing '+list.length+(list.length!==all.length?' of '+all.length:'')+' saved listing'+(all.length===1?'':'s')+(fix?' for “'+fix+'”':'');
- ship(list);there(fix||q);
+ ship(list);
  $('sv-empty').style.display=all.length?'none':'';$('sv-clear').disabled=!all.length;
  gal.parentNode.style.display=$('sv-tbl').style.display=all.length?'':'none';window.DS.sync()}
-/* "Search there too" buttons for the words typed above (the server knows brand short names and the Japanese words) */
-var thereT,thereQ='';
-function there(q){q=q.trim();if(q===thereQ)return;thereQ=q;clearTimeout(thereT);if(!q){$('sv-there').textContent='';return}
- thereT=setTimeout(function(){fetch('{{ url_for("api_elsewhere") }}?q='+encodeURIComponent(q)).then(function(r){return r.ok?r.json():null}).then(function(j){if(j&&q===thereQ)$('sv-there').innerHTML=j.html}).catch(function(){})},350)}
 /* shipping + import estimate to this device's delivery country (same predictor as the feed) */
 var shipSeq=0;
 function ship(list){if(!list.length)return;var seq=++shipSeq;

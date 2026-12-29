@@ -188,7 +188,7 @@ html[data-img=large] .gc .pr{font-size:20px}html[data-img=xl] .gc .pr{font-size:
 .sv[aria-pressed=true]{color:#ff6b81}
 .sv-s{background:transparent;border:1px solid var(--line);color:var(--mut);border-radius:6px;padding:0 9px;font-size:14px;line-height:24px;cursor:pointer}.sv-s:hover{color:var(--txt);border-color:var(--line2)}.sv-s[aria-pressed=true]{border-color:rgba(255,107,129,.5)}
 .thb{background:none;border:0;padding:0;cursor:zoom-in;display:inline-block;line-height:0}
-.therebar{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:12px 0 0;font-size:12px;color:var(--mut)}.btn.there{height:28px;padding:0 10px;font-size:12px;font-weight:500;white-space:nowrap}
+
 .zm-ov{position:fixed;inset:0;background:rgba(5,6,8,.86);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px}.zm-ov[hidden]{display:none}
 .zm-box{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;width:100%;max-width:920px;max-height:100%;overflow:auto;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 .zm-img{background:#08090b;display:flex;align-items:center;justify-content:center;min-height:180px}
@@ -333,7 +333,6 @@ table.kv tr.sum td{font-weight:700;border-bottom-color:var(--line2)}table.kv tr:
  .bestrow{grid-auto-columns:78%}
  .pagehead .actions.hide-phone,.besthead .mut{display:none}
  .meta-list>span:not(.pill){display:none}.statline>div:nth-child(n+3){display:none}.statline{margin-top:10px;padding-top:10px}
- .therebar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-16px;padding-right:16px}.therebar::-webkit-scrollbar{display:none}.therebar>*{flex:none}.therebar>.mut:last-child{display:none}
  .sortbar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-14px;padding-right:14px}.sortbar::-webkit-scrollbar{display:none}
  .sortbar a.sort{flex:none}
  .feedhead{margin-bottom:10px}.feedhead .sub{font-size:13px}
@@ -409,4 +408,4 @@ document.addEventListener('keydown',function(e){
   var q=document.querySelector('[data-qsearch]');if(q){e.preventDefault();q.focus();if(q.select)q.select()}}});
 function scrolled(){tt.hidden=(window.pageYOffset||d.scrollTop)<700}
 window.addEventListener('scroll',scrolled,{passive:true});scrolled();sync()})();
-</script></body></html>
+</script>{% include "_suggest.html" %}</body></html>
