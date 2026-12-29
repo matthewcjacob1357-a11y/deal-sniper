@@ -1,0 +1,94 @@
+{# Search-bar autofill for every input with data-suggest ("submit": picking runs the search, "filter": it filters the page).
+   Suggestions: recent searches (this device), your watches, brands (short + Japanese names, typo-tolerant), their models,
+   garments, and "brand + garment" once a brand is typed. Word lists + live counts come from /api/suggest (dealsniper/suggest.py). #}
+<style>
+.sg-wrap{position:relative}
+.sg{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;background:var(--card);border:1px solid var(--line2);border-radius:var(--r);
+ box-shadow:0 18px 40px rgba(0,0,0,.55);padding:4px;max-height:min(60vh,380px);overflow-y:auto;min-width:240px}
+.sg[hidden]{display:none}
+.sg-o{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);cursor:pointer;color:var(--txt);font-size:14px;line-height:1.3}
+.sg-o[aria-selected=true]{background:var(--acc-soft)}
+.sg-o b{color:var(--acc);font-weight:600}
+.sg-i{width:16px;flex:none;text-align:center;color:var(--faint);font-size:12px}
+.sg-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sg-k{flex:none;font:500 10px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.sg-n{flex:none;font:500 11px/1 var(--mono);color:var(--mut)}
+.sg-h{padding:8px 10px 4px;font:500 10px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint);display:flex;justify-content:space-between}
+.sg-h button{background:none;border:0;color:var(--mut);font:inherit;cursor:pointer;padding:0;letter-spacing:inherit;text-transform:inherit}
+.sg-h button:hover{color:var(--txt)}
+@media (max-width:860px){.sg-o{padding:11px 10px;font-size:15px}}
+</style>
+<script>
+(function(){
+var URL_='{{ url_for("api_suggest") }}',RK='ds_recent',MAX=8,data=null,loading=null;
+function fold(c){if(/^[\x00-\x7f]$/.test(c))return c;var d=c.normalize('NFKD').charAt(0);return /^[\x00-\x7f]$/.test(d)?d:c}
+function norm(s){s=Array.from(String(s||'').normalize('NFKC').toLowerCase()).map(fold).join('').replace(/['’‘`´]/g,'');return s.replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function load(){if(data)return Promise.resolve(data);if(!loading)loading=fetch(URL_,{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
+ .then(function(j){data=j||{items:[],watches:[],after:[]};return data}).catch(function(){loading=null;return{items:[],watches:[],after:[]}});return loading}
+function recent(){try{var a=JSON.parse(localStorage.getItem(RK)||'[]');return Array.isArray(a)?a.filter(function(x){return typeof x==='string'&&x}):[]}catch(e){return[]}}
+function remember(q){q=String(q||'').trim();if(q.length<2)return;var a=recent().filter(function(x){return norm(x)!==norm(q)});a.unshift(q.slice(0,80));
+ try{localStorage.setItem(RK,JSON.stringify(a.slice(0,MAX)))}catch(e){}}
+/* edit distance with an early stop: a typo or two still finds the brand ("balenciga", "arcterix") */
+function dist(a,b,lim){if(Math.abs(a.length-b.length)>lim)return lim+1;var p=[],i,j;for(j=0;j<=b.length;j++)p[j]=j;
+ for(i=1;i<=a.length;i++){var c=[i],lo=i;for(j=1;j<=b.length;j++){c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));if(c[j]<lo)lo=c[j]}
+  if(lo>lim)return lim+1;p=c}return p[b.length]}
+/* how well typed text q fits one name n (both normalized): 0 = not at all */
+function fit(q,n){if(!q||!n)return 0;if(n===q)return 100;if(n.indexOf(q)===0)return 90-Math.min(20,n.length-q.length)/2;
+ var ws=n.split(' ');for(var i=1;i<ws.length;i++)if(ws.slice(i).join(' ').indexOf(q)===0)return 70;
+ if(q.length>=3&&n.indexOf(q)>0)return 50;
+ if(q.length>=5&&!/[\u3040-\u9fff\uac00-\ud7af]/.test(q)){var lim=q.length>=8?2:1,head=n.slice(0,q.length);
+  if(dist(q,head,lim)<=lim||dist(q,n,lim)<=lim)return 40}
+ return 0}
+function best(q,names){var s=0;for(var i=0;i<names.length;i++)s=Math.max(s,fit(q,names[i]));return s}
+function mark(text,q){var t=String(text),i=q?t.toLowerCase().indexOf(q):-1;if(i<0)return esc(t);
+ return esc(t.slice(0,i))+'<b>'+esc(t.slice(i,i+q.length))+'</b>'+esc(t.slice(i+q.length))}
+function rank(raw,D){var q=norm(raw),out=[],seen={};
+ function add(o){var k=o.kind+'|'+norm(o.fill);if(seen[k]||norm(o.fill)===q&&o.kind!=='watch')return;seen[k]=1;out.push(o)}
+ recent().forEach(function(r){var s=q?fit(q,norm(r)):1;if(s>=50||!q)add({kind:'recent',fill:r,label:r,score:200+s})});
+ if(!q){return out.slice(0,6)}
+ D.watches.forEach(function(w){var s=best(q,w.a);if(s>=50)add({kind:'watch',fill:w.t,label:w.t,id:w.id,score:s+8})});
+ /* "brand + garment": the words start with a whole brand name */
+ var brand=null,rest='';D.items.forEach(function(it){if(it.k!=='brand')return;it.a.forEach(function(a){
+  if((q===a||q.indexOf(a+' ')===0)&&(!brand||a.length>brand.len))brand={it:it,len:a.length}})});
+ if(brand){rest=q.slice(brand.len).trim();var b=brand.it,n=0;
+  D.items.forEach(function(it){if(it.k==='model'&&it.b===b.t){var m=norm(it.t.slice(b.t.length)),s=rest?fit(rest,m):60;if(s)add({kind:'model',fill:it.t,label:it.t,score:(rest?120:40)+s,n:0})}});
+  D.after.forEach(function(g){var s=rest?fit(rest,norm(g)):55;if(s>=50&&n<8){n++;add({kind:'item',fill:b.t+' '+g,label:b.t+' '+g,score:(rest?100:35)+s})}})}
+ D.items.forEach(function(it){var s=best(q,it.a);if(s)add({kind:it.k,fill:it.t,label:it.t,n:it.n,score:s+(it.k==='brand'?6:it.k==='model'?3:0)+Math.min(4,(it.n||0)/5)})});
+ out.sort(function(a,b){return b.score-a.score});return out.slice(0,8)}
+var ICON={recent:'↺',watch:'◉',brand:'◆',model:'▸',item:'·'},KIND={recent:'Recent',watch:'Watch',brand:'Brand',model:'Model',item:'Item'},uid=0;
+function attach(inp){if(inp._sg)return;inp._sg=1;var mode=inp.getAttribute('data-suggest')||'submit',box=document.createElement('div'),id='sg'+(++uid),opts=[],act=-1,seq=0;
+ var wrap=inp.parentNode;if(getComputedStyle(wrap).position==='static')wrap.classList.add('sg-wrap');
+ box.className='sg';box.id=id;box.hidden=true;box.setAttribute('role','listbox');wrap.appendChild(box);
+ inp.setAttribute('role','combobox');inp.setAttribute('aria-autocomplete','list');inp.setAttribute('aria-expanded','false');inp.setAttribute('aria-controls',id);
+ function close(){box.hidden=true;act=-1;inp.setAttribute('aria-expanded','false');inp.removeAttribute('aria-activedescendant')}
+ function hi(i){act=i;[].forEach.call(box.querySelectorAll('.sg-o'),function(o,j){o.setAttribute('aria-selected',j===i?'true':'false');if(j===i)o.scrollIntoView({block:'nearest'})});
+  if(i>=0)inp.setAttribute('aria-activedescendant',id+'-'+i);else inp.removeAttribute('aria-activedescendant')}
+ function draw(){var my=++seq;load().then(function(D){if(my!==seq||document.activeElement!==inp)return;var q=norm(inp.value);opts=rank(inp.value,D);
+  if(!opts.length){close();return}
+  var h='';if(!q)h+='<div class="sg-h"><span>Recent searches</span><button type="button" data-sg-clear>Clear</button></div>';
+  opts.forEach(function(o,i){h+='<div class="sg-o" role="option" id="'+id+'-'+i+'" data-i="'+i+'" aria-selected="false"><span class="sg-i" aria-hidden="true">'+ICON[o.kind]+'</span>'+
+   '<span class="sg-t">'+mark(o.label,q)+'</span>'+(o.n?'<span class="sg-n" title="Current deals">'+o.n+'</span>':'')+'<span class="sg-k">'+KIND[o.kind]+'</span></div>'});
+  box.innerHTML=h;box.hidden=false;act=-1;inp.setAttribute('aria-expanded','true')})}
+ function run(){var f=inp.form;if(mode==='submit'&&f){remember(inp.value);if(f.requestSubmit)f.requestSubmit();else f.submit()}
+  else{inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}))}}
+ function pick(o){if(!o)return;if(o.kind==='watch'){location.href='{{ url_for("watch", wid=0) }}'.replace(/0$/,o.id);return}
+  /* a brand fills in and keeps the list open with its models; anything else runs the search */
+  if(o.kind==='brand'){inp.value=o.fill+' ';inp.dispatchEvent(new Event('input',{bubbles:true}));inp.focus();draw();if(mode!=='submit')remember(o.fill);return}
+  inp.value=o.fill;close();if(mode!=='submit')remember(o.fill);run()}
+ inp.addEventListener('focus',draw);inp.addEventListener('input',draw);
+ inp.addEventListener('blur',function(){setTimeout(function(){if(document.activeElement!==inp)close()},120);if(mode!=='submit')remember(inp.value)});
+ inp.addEventListener('keydown',function(e){var n=opts.length;if(box.hidden&&e.key==='ArrowDown'){draw();e.preventDefault();return}if(box.hidden)return;
+  if(e.key==='ArrowDown'){e.preventDefault();hi((act+1)%n)}else if(e.key==='ArrowUp'){e.preventDefault();hi(act<=0?n-1:act-1)}
+  else if(e.key==='Enter'&&act>=0){e.preventDefault();pick(opts[act])}
+  else if(e.key==='Tab'&&act>=0&&!e.shiftKey){e.preventDefault();inp.value=opts[act].fill+(opts[act].kind==='brand'?' ':'');inp.dispatchEvent(new Event('input',{bubbles:true}))}
+  else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}});
+ box.addEventListener('mousedown',function(e){e.preventDefault();if(e.target.closest('[data-sg-clear]')){try{localStorage.removeItem(RK)}catch(x){}draw();return}
+  var o=e.target.closest('.sg-o');if(o)pick(opts[+o.getAttribute('data-i')])});
+ box.addEventListener('mousemove',function(e){var o=e.target.closest('.sg-o');if(o&&+o.getAttribute('data-i')!==act)hi(+o.getAttribute('data-i'))});
+ if(inp.form&&mode==='submit')inp.form.addEventListener('submit',function(){remember(inp.value)})}
+function init(){[].forEach.call(document.querySelectorAll('input[data-suggest]'),attach)}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+window.DSSuggest={norm:norm,fit:fit,rank:rank};
+})();
+</script>

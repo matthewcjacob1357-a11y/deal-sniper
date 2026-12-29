@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block title %}Saved · Deal Sniper{% endblock %}{% block body %}
 <section class="feedhead"><div class="pagehead"><div><h1 class="h1">Saved</h1><p class="sub">Kept in this browser only (nothing is sent to the server).<span class="long"> Collect deals from the feed, watches and search, then compare them here.</span></p></div></div></section>
 <section class="card toolbar"><div class="facets">
-<div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch autocomplete="off"></div>
+<div class="f-q"><label for="sv-q">Filter saved <span class="mut">· press /</span></label><input id="sv-q" type="search" placeholder="title or marketplace" data-qsearch data-suggest="filter" autocomplete="off"></div>
 <div><label for="sv-sort">Sort</label><select id="sv-sort" style="width:190px"><option value="">Newest saved, or cheapest while searching</option><option value="price">Lowest price</option><option value="ends">Ending soon</option></select></div>
 <label class="check" title="Yahoo! Auctions Japan auctions that haven't ended"><input type="checkbox" id="sv-auc"> Live auctions</label>
 <button type="button" class="btn sec" id="sv-clear" style="margin-left:auto">Clear saved</button></div>

@@ -408,4 +408,4 @@ document.addEventListener('keydown',function(e){
   var q=document.querySelector('[data-qsearch]');if(q){e.preventDefault();q.focus();if(q.select)q.select()}}});
 function scrolled(){tt.hidden=(window.pageYOffset||d.scrollTop)<700}
 window.addEventListener('scroll',scrolled,{passive:true});scrolled();sync()})();
-</script></body></html>
+</script>{% include "_suggest.html" %}</body></html>

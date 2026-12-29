@@ -8,7 +8,7 @@ from flask import (Flask, Response, abort, flash, jsonify, redirect, render_temp
 from dealsniper import memory
 memory.limit_arenas()   # before any worker/scan threads exist: 2 malloc arenas, not 8 x CPUs
 
-from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, tagger, taxonomy, translate, vision
+from dealsniper import alerts, appraise, auctions, authenticity, db, ebay_notify, email_alerts, facets, query, scan, scoring, search, seeds, shipping, sorting, suggest, tagger, taxonomy, translate, vision
 from dealsniper.sources import FASHION_SOURCES, LABELS, REGION, SHOPIFY_SHOPS, STATUS, ebay_enabled
 
 _PROD = bool(os.environ.get("RENDER") or os.environ.get("DATABASE_URL", "").strip())
@@ -999,6 +999,14 @@ def feed():
     return jsonify({"generated": time.time(), "sort": sort, "dir": sdir, "auto_translate": translate_pref(),
                     "filters": _filters_json(f), "q_corrected": facets.corrected(f), "ship_country": country,
                     "deals": deals})
+
+
+@app.route("/api/suggest")
+def api_suggest():
+    """Search-bar autofill word list (brands, models, garments with live deal counts, and the watches). Ranked in the browser."""
+    resp = jsonify(suggest.payload(db.get_watches()))
+    resp.headers["Cache-Control"] = "public, max-age=300"
+    return resp
 
 
 @app.route("/shipping", methods=["GET", "POST"])
