@@ -2,9 +2,9 @@
 {% set href = r.url|httpurl %}{% set tot = r|landed %}
 <nav class="crumbs"><a href="{{ url_for('index') }}">Deal feed</a><span>/</span><a href="{{ url_for('watch', wid=w.id) }}">{{ w.name }}</a></nav>
 <div class="dealgrid">
-<div class="dphoto card">{% if r.image|httpurl %}<img src="{{ r.image|httpurl|hires }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="noimg">No photo</span>{% endif %}{% include "_acts.html" %}</div>
+<div class="dphoto card">{% if r.image|httpurl %}<img src="{{ r.image|httpurl|hires }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="noimg">No photo</span>{% endif %}{% if r.image|httpurl %}<span class="acts" data-l="{{ r|ldata }}" data-q=""><button type="button" class="zm" aria-label="Zoom photo" title="Zoom photo">⤢</button></span>{% endif %}</div>
 <div class="dmain">
-<div class="dtags"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span>{% if r.is_alert %}<span class="pill on">ALERT</span>{% endif %}{% if m.get('discount') is not none and m.get('discount') > 0 %}<span class="pill on">{{ m.get('discount')|pct }} under market</span>{% endif %}</div>
+<div class="dtags"><span class="pill src">{{ r.platform }}{% if region.get(r.platform, 'US') != 'US' %} · {{ region[r.platform] }}{% endif %}</span>{% if r.is_alert %}<span class="pill on">ALERT</span>{% endif %}{% set under = (1 - m.get('cost') / m.get('market')) if m.get('market') and m.get('cost') else none %}{% if under is not none and under > 0 %}<span class="pill on" title="Total cost to your door, incl. shipping and import, against the estimated resale price">{{ under|pct }} under resale, landed</span>{% endif %}</div>
 <h1 class="h1 dtitle">{{ r|dtitle }}</h1>{% if r|translated %}<p class="mut" style="margin:4px 0 0">Original: {{ r.title }}</p>{% endif %}
 <p class="mut" style="margin:8px 0 0">{{ r.condition or '—' }}{% if r.gender in ('mens','womens','unisex') %} · {{ r.gender|glabel }}{% endif %}{% include "_size.html" %}{% if r.seller %} · seller {{ r.seller }}{% endif %}{% if r.location %} · {{ r.location }}{% endif %}</p>
 <div class="dmoney">
@@ -13,8 +13,6 @@
 </div>
 {% if r.auction and r.auction.ends_at %}<p class="mut">{% include "_ends.html" %}{% if r.auction.low %} · likely final {{ r.auction.low|money }}–{{ r.auction.high|money }}{% endif %}</p>{% endif %}
 <div class="dact">{% if href %}<a class="btn" href="{{ href }}" target="_blank" rel="noopener">Open on {{ r.platform }} ↗</a>{% endif %}<span class="lw" data-l="{{ r|ldata }}" data-q=""><button type="button" class="sv sv-s btn sec" aria-pressed="false" aria-label="Save listing" title="Save this listing">♡</button></span><a class="btn sec" href="{{ url_for('watch', wid=w.id) }}">More from this watch</a></div>
-</div></div>
-
 <div class="dcols">
 <section class="card"><h2 class="h2">Profit math</h2>
 {% if m.get('market') is not none %}{% set ship_in = (m.get('cost') or 0) - (r.price or 0) - (m.get('import_cost') or 0) %}<table class="kv">
@@ -30,7 +28,7 @@
 <tr><td>Deal score</td><td>{{ r.score if r.score is not none else '—' }}</td></tr></table>
 {% else %}<p class="mut">No market price yet for this watch: it needs a few clean comps first.</p>{% endif %}</section>
 
-<section class="card"><h2 class="h2">Authenticity</h2>
+<div class="dstack"><section class="card"><h2 class="h2">Authenticity</h2>
 <p style="margin:0 0 10px"><span class="v {{ r.verdict|vclass }}">{{ r.verdict or '—' }}{% if r.auth_score is not none %} · {{ r.auth_score|int }}/100{% endif %}</span></p>
 {% if r.reasons %}<table class="kv">{% for b in r.reasons %}<tr><td><span class="badge {{ 'neg' if b.impact < 0 else 'pos' if b.impact > 0 else 'info' }}">{{ b.signal }}</span> {{ b.label }}<div class="mut" style="font-size:12px">{{ b.detail }}</div></td><td class="{{ 'bad' if b.impact < 0 else 'good' if b.impact > 0 else 'mut' }}">{{ '%+d'|format(b.impact) if b.impact else '·' }}</td></tr>{% endfor %}</table>
 {% else %}<p class="mut">Nothing suspicious found.</p>{% endif %}
@@ -46,5 +44,7 @@
 <p class="mut" style="font-size:12px;margin-bottom:0">{{ q|shipnote }}</p>
 {% elif q is none and ds_country != 'US' %}<p class="mut">US marketplace: the seller's own international shipping isn't estimated.</p>
 {% else %}<p class="mut">Ships within the US{% if r.shipping %}: {{ r.shipping|money }} shipping{% endif %}.</p>{% endif %}
-<p class="mut" style="font-size:12px;margin-bottom:0"><a href="{{ url_for('shipping_page') }}">Change delivery country</a></p></section>
-</div>{% endblock %}
+<p class="mut" style="font-size:12px;margin-bottom:0"><a href="{{ url_for('shipping_page') }}">Change delivery country</a></p></section></div>
+</div>
+</div></div>
+{% endblock %}
